@@ -1,0 +1,111 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #FAF9F5;
+  --surface: #FFFFFF;
+  --surface-subtle: #F5F2EA;
+  --border: #E5E1D7;
+  --border-strong: #D6D0C4;
+  --text: #1D1C19;
+  --text-muted: #6B675E;
+  --text-soft: #9A958A;
+  --accent: #C96442;
+  --accent-hover: #B55636;
+  --accent-ink: #FFFFFF;
+  --accent-soft: #F7EAE4;
+  --primary-btn: #1D1C19;
+  --primary-btn-hover: #33312C;
+  --primary-btn-ink: #FAF9F5;
+  --success: #2F7A4D;
+  --success-soft: #EAF4EE;
+  --danger: #B43C32;
+  --danger-soft: #FBECEA;
+  --warn: #9E6A18;
+  --warn-soft: #FBF3E2;
+}
+
+html.dark {
+  color-scheme: dark;
+  --bg: #191816;
+  --surface: #22211E;
+  --surface-subtle: #1B1A17;
+  --border: #35332E;
+  --border-strong: #44413A;
+  --text: #ECEAE2;
+  --text-muted: #A39E92;
+  --text-soft: #78746A;
+  --accent: #D97757;
+  --accent-hover: #E2896B;
+  --accent-ink: #191816;
+  --accent-soft: #33251F;
+  --primary-btn: #ECEAE2;
+  --primary-btn-hover: #DCD8CC;
+  --primary-btn-ink: #191816;
+  --success: #64B883;
+  --success-soft: #1B2B22;
+  --danger: #E07A70;
+  --danger-soft: #311F1D;
+  --warn: #D9A441;
+  --warn-soft: #2E2618;
+}
+
+html,
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  overflow-x: hidden;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) var(--bg);
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+.ed-card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.ed-subtle {
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.ed-btn-primary {
+  background-color: var(--primary-btn);
+  color: var(--primary-btn-ink);
+}
+
+.ed-btn-primary:hover {
+  background-color: var(--primary-btn-hover);
+}
+
+.ed-btn-accent {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.ed-btn-accent:hover {
+  background-color: var(--accent-hover);
+}

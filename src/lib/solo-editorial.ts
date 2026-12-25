@@ -1,0 +1,89 @@
+import { generateProblemEditorial } from "./sarvam";
+import { searchEditorialWithSarvam } from "./sarvam-editorial-search";
+import { buildSoloStatementText, getSoloSession, setSoloEditorialResult, type SoloEditorialSource } from "./solo";
+
+const inflight = new Set<string>();
+const pendingForce = new Set<string>();
+
+export async function runSoloEditorialAgent(
+  guestId: string,
+  force: boolean = false
+): Promise<void> {
+  const session = await getSoloSession(guestId);
+  if (!session.problem) return;
+
+  const problem = session.problem;
+  const key = `${guestId}:${problem.key}`;
+  if (inflight.has(key)) {
+    if (force) pendingForce.add(key);
+    return;
+  }
+  if (!force && session.editorialStatus === "ready" && session.editorial) {
+    return;
+  }
+
+  inflight.add(key);
+  await setSoloEditorialResult(guestId, problem.key, {
+    status: "preparing",
+    error: null,
+  });
+
+  const formattedStatement = buildSoloStatementText(problem);
+
+  try {
+    let referenceEditorial = session.officialEditorial ?? null;
+    let source: SoloEditorialSource = referenceEditorial ? "dataset" : "llm";
+
+    if (!referenceEditorial) {
+      const searched = await searchEditorialWithSarvam({
+        problemKey: problem.key,
+        problemName: problem.name,
+        problemRating: problem.rating,
+        tags: problem.tags,
+      });
+      if (searched) {
+        referenceEditorial = searched;
+        source = "web_search";
+        await setSoloEditorialResult(guestId, problem.key, {
+          status: "preparing",
+          officialEditorial: searched,
+          editorialSource: "web_search",
+          error: null,
+        });
+      }
+    }
+
+    const editorial = await generateProblemEditorial({
+      problemKey: problem.key,
+      problemName: problem.name,
+      problemRating: problem.rating,
+      tags: problem.tags,
+      pastedStatement: formattedStatement,
+      officialEditorial: referenceEditorial,
+    });
+
+    await setSoloEditorialResult(guestId, problem.key, {
+      status: "ready",
+      editorial,
+      officialEditorial: referenceEditorial,
+      editorialSource: source,
+      overview: null,
+      error: null,
+    });
+  } catch {
+    await setSoloEditorialResult(guestId, problem.key, {
+      status: "error",
+      error: "Could not prepare notes right now. Click retry to run again.",
+    });
+  } finally {
+    inflight.delete(key);
+    if (pendingForce.has(key)) {
+      pendingForce.delete(key);
+      void runSoloEditorialAgent(guestId, true);
+    }
+  }
+}
+
+export function triggerSoloEditorialAgent(guestId: string, force: boolean = false): void {
+  void runSoloEditorialAgent(guestId, force);
+}
