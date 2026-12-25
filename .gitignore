@@ -8,6 +8,7 @@ __pycache__/
 *.pyc
 node_modules/
 .next/
+.vercel/
 .cp-era-data/
 cp-era-full-spec.md
 sample_tts.wav
