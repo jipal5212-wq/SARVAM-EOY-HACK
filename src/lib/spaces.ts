@@ -199,11 +199,13 @@ export interface SpaceSummary {
   updatedAt: string;
 }
 
+import { getDataDir } from "./data-dir";
+
 interface SpacesStoreData {
   spaces: SpaceRecord[];
 }
 
-const DATA_DIR = path.join(process.cwd(), ".cp-era-data");
+const DATA_DIR = getDataDir();
 const SPACES_PATH = path.join(DATA_DIR, "spaces.json");
 
 let writeQueue: Promise<unknown> = Promise.resolve();

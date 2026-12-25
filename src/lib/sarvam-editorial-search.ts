@@ -2,10 +2,11 @@ import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
 import { SarvamManagedAgents } from "@sarvam/managed-agents";
+import { getDataDir } from "./data-dir";
 import { getSarvamApiKey } from "./env";
 
 const AGENT_NAME = "fcp-editorial-researcher";
-const DATA_DIR = path.join(process.cwd(), ".cp-era-data");
+const DATA_DIR = getDataDir();
 const AGENT_FILE = path.join(DATA_DIR, "managed-agent.json");
 const CACHE_FILE = path.join(DATA_DIR, "web-editorial-cache.json");
 

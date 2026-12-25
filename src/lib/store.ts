@@ -2,6 +2,7 @@ import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { getDataDir } from "./data-dir";
 import { getSupabaseAnonKey, getSupabaseServiceRoleKey, getSupabaseUrl, isSupabaseConfigured } from "./env";
 import { getIstDateKey } from "./timer";
 import type {
@@ -19,7 +20,7 @@ import type {
   UserRecord,
 } from "./types";
 
-const DATA_DIR = path.join(process.cwd(), ".cp-era-data");
+const DATA_DIR = getDataDir();
 const STORE_PATH = path.join(DATA_DIR, "store.json");
 
 let writeQueue: Promise<unknown> = Promise.resolve();

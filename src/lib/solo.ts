@@ -102,11 +102,13 @@ export interface SoloView {
   updatedAt: string;
 }
 
+import { getDataDir } from "./data-dir";
+
 interface SoloStoreData {
   sessions: SoloSessionRecord[];
 }
 
-const DATA_DIR = path.join(process.cwd(), ".cp-era-data");
+const DATA_DIR = getDataDir();
 const SOLO_PATH = path.join(DATA_DIR, "solo.json");
 
 let writeQueue: Promise<unknown> = Promise.resolve();

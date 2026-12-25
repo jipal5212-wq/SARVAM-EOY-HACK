@@ -36,8 +36,10 @@ interface HfRow {
   editorial?: string | null;
 }
 
+import { getDataDir } from "./data-dir";
+
 const HF_BASE = "https://datasets-server.huggingface.co/filter";
-const CACHE_DIR = path.join(process.cwd(), ".cp-era-data");
+const CACHE_DIR = getDataDir();
 const CACHE_FILE = path.join(CACHE_DIR, "statement-cache.json");
 
 const memCache = new Map<string, CfDatasetLookupResult | null>();
