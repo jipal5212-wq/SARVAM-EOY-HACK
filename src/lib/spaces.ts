@@ -11,6 +11,12 @@ export const SPACE_DISCUSS_UNLOCK_MINUTES = 30;
 export const DEFAULT_SPACE_DURATION_MINUTES = 45;
 export const MIN_SPACE_DURATION_MINUTES = 5;
 export const MAX_SPACE_DURATION_MINUTES = 180;
+export const SPACE_MEMBER_TIMEOUT_MS = 120_000;
+export const SPACE_HEARTBEAT_FLUSH_MS = 15_000;
+export const SPACE_IDLE_TTL_MS = 2 * 60 * 60_000;
+export const SPACE_POST_END_TTL_MS = 60 * 60_000;
+export const SPACE_MAX_REACTIONS = 10;
+export const SPACE_MAX_MESSAGES = 100;
 
 export const FUNNY_EMOJIS = [
   "😂",
@@ -52,6 +58,7 @@ export interface SpaceMember {
   handle: string;
   displayName: string;
   joinedAt: string;
+  lastSeenAt?: string;
   code: string;
   codeUpdatedAt: string;
   passedCount: number;
@@ -227,9 +234,49 @@ async function writeSpacesStore(data: SpacesStoreData): Promise<void> {
   await fs.rename(tempPath, SPACES_PATH);
 }
 
+function pruneStore(store: SpacesStoreData, nowMs: number): boolean {
+  let dirty = false;
+  const kept: SpaceRecord[] = [];
+  for (const space of store.spaces) {
+    const endsMs = getSpaceEndsMs(space);
+    const updatedMs = Date.parse(space.updatedAt);
+    const expired = endsMs
+      ? nowMs >= endsMs + SPACE_POST_END_TTL_MS
+      : Number.isFinite(updatedMs) && nowMs - updatedMs >= SPACE_IDLE_TTL_MS;
+    if (expired) {
+      dirty = true;
+      continue;
+    }
+
+    const beforeCount = space.members.length;
+    space.members = space.members.filter((m) => {
+      const seenMs = Date.parse(m.lastSeenAt ?? m.joinedAt);
+      if (!Number.isFinite(seenMs)) return true;
+      return nowMs - seenMs <= SPACE_MEMBER_TIMEOUT_MS;
+    });
+    if (space.members.length !== beforeCount) {
+      dirty = true;
+      if (space.members.length === 0) {
+        continue;
+      }
+      if (!space.members.some((m) => m.userId === space.ownerUserId)) {
+        space.ownerUserId = space.members[0].userId;
+      }
+      space.updatedAt = new Date(nowMs).toISOString();
+    }
+    kept.push(space);
+  }
+  if (kept.length !== store.spaces.length) {
+    store.spaces = kept;
+    dirty = true;
+  }
+  return dirty;
+}
+
 function mutateSpaces<T>(fn: (store: SpacesStoreData) => T | Promise<T>): Promise<T> {
   const next = writeQueue.then(async () => {
     const store = await readSpacesStore();
+    pruneStore(store, Date.now());
     const result = await fn(store);
     await writeSpacesStore(store);
     return result;
@@ -403,36 +450,87 @@ export function toSpaceView(space: SpaceRecord, viewerUserId: string): SpaceView
 }
 
 export async function listSpacesForUser(userId: string): Promise<SpaceSummary[]> {
-  const store = await readSpacesStore();
-  const nowMs = Date.now();
-  return store.spaces
-    .filter((s) => s.members.some((m) => m.userId === userId))
-    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-    .map((s) => {
-      const endsMs = getSpaceEndsMs(s);
-      return {
-        code: s.code,
-        name: s.name,
-        isOwner: s.ownerUserId === userId,
-        memberCount: s.members.length,
-        maxMembers: MAX_SPACE_MEMBERS,
-        problemKey: s.problem?.key ?? null,
-        problemName: s.problem?.name ?? null,
-        problemRating: s.problem?.rating ?? null,
-        durationMinutes: s.durationMinutes ?? DEFAULT_SPACE_DURATION_MINUTES,
-        startedAt: s.startedAt,
-        endsAt: endsMs ? new Date(endsMs).toISOString() : null,
-        timerEnded: Boolean(endsMs && nowMs >= endsMs),
-        editorialStatus: s.editorialStatus,
-        updatedAt: s.updatedAt,
-      };
-    });
+  const next = writeQueue.then(async () => {
+    const store = await readSpacesStore();
+    const nowMs = Date.now();
+    if (pruneStore(store, nowMs)) {
+      await writeSpacesStore(store);
+    }
+    return store.spaces
+      .filter((s) => s.members.some((m) => m.userId === userId))
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      .map((s) => {
+        const endsMs = getSpaceEndsMs(s);
+        return {
+          code: s.code,
+          name: s.name,
+          isOwner: s.ownerUserId === userId,
+          memberCount: s.members.length,
+          maxMembers: MAX_SPACE_MEMBERS,
+          problemKey: s.problem?.key ?? null,
+          problemName: s.problem?.name ?? null,
+          problemRating: s.problem?.rating ?? null,
+          durationMinutes: s.durationMinutes ?? DEFAULT_SPACE_DURATION_MINUTES,
+          startedAt: s.startedAt,
+          endsAt: endsMs ? new Date(endsMs).toISOString() : null,
+          timerEnded: Boolean(endsMs && nowMs >= endsMs),
+          editorialStatus: s.editorialStatus,
+          updatedAt: s.updatedAt,
+        };
+      });
+  });
+  writeQueue = next.catch(() => undefined);
+  return next;
 }
 
 export async function getSpaceByCode(code: string): Promise<SpaceRecord | null> {
   const normalized = code.trim().toUpperCase();
-  const store = await readSpacesStore();
-  return store.spaces.find((s) => s.code === normalized) ?? null;
+  const next = writeQueue.then(async () => {
+    const store = await readSpacesStore();
+    if (pruneStore(store, Date.now())) {
+      await writeSpacesStore(store);
+    }
+    return store.spaces.find((s) => s.code === normalized) ?? null;
+  });
+  writeQueue = next.catch(() => undefined);
+  return next;
+}
+
+export async function touchSpaceMember(code: string, userId: string): Promise<SpaceRecord | null> {
+  const normalized = code.trim().toUpperCase();
+  const next = writeQueue.then(async () => {
+    const store = await readSpacesStore();
+    const nowMs = Date.now();
+    let dirty = pruneStore(store, nowMs);
+    const space = store.spaces.find((s) => s.code === normalized) ?? null;
+    if (space) {
+      const member = space.members.find((m) => m.userId === userId);
+      if (member) {
+        const lastMs = Date.parse(member.lastSeenAt ?? member.joinedAt);
+        if (!Number.isFinite(lastMs) || nowMs - lastMs >= SPACE_HEARTBEAT_FLUSH_MS) {
+          member.lastSeenAt = new Date(nowMs).toISOString();
+          dirty = true;
+        }
+      }
+    }
+    if (dirty) {
+      await writeSpacesStore(store);
+    }
+    return space;
+  });
+  writeQueue = next.catch(() => undefined);
+  return next;
+}
+
+export async function closeSpace(code: string, userId: string): Promise<boolean> {
+  const normalized = code.trim().toUpperCase();
+  return mutateSpaces((store) => {
+    const idx = store.spaces.findIndex((s) => s.code === normalized);
+    if (idx === -1) return false;
+    if (store.spaces[idx].ownerUserId !== userId) return false;
+    store.spaces.splice(idx, 1);
+    return true;
+  });
 }
 
 export async function createSpace(input: {
@@ -466,6 +564,7 @@ export async function createSpace(input: {
           handle: input.ownerHandle.trim().slice(0, 24) || "Host",
           displayName: input.ownerDisplayName.trim().slice(0, 32) || "Host",
           joinedAt: now,
+          lastSeenAt: now,
           code: DEFAULT_CPP_TEMPLATE,
           codeUpdatedAt: now,
           passedCount: 0,
@@ -510,7 +609,8 @@ export async function joinSpace(input: {
     if (existing) {
       if (input.handle.trim()) existing.handle = input.handle.trim().slice(0, 24);
       if (input.displayName.trim()) existing.displayName = input.displayName.trim().slice(0, 32);
-      space.updatedAt = new Date().toISOString();
+      existing.lastSeenAt = new Date().toISOString();
+      space.updatedAt = existing.lastSeenAt;
       return { ok: true, space };
     }
     if (space.members.length >= MAX_SPACE_MEMBERS) {
@@ -526,6 +626,7 @@ export async function joinSpace(input: {
       handle: input.handle.trim().slice(0, 24) || `Coder ${space.members.length + 1}`,
       displayName: input.displayName.trim().slice(0, 32) || `Coder ${space.members.length + 1}`,
       joinedAt: now,
+      lastSeenAt: now,
       code: DEFAULT_CPP_TEMPLATE,
       codeUpdatedAt: now,
       passedCount: 0,
@@ -832,8 +933,8 @@ export async function addSpaceMessage(
       createdAt: new Date().toISOString(),
     };
     space.messages.push(created);
-    if (space.messages.length > 200) {
-      space.messages = space.messages.slice(-200);
+    if (space.messages.length > SPACE_MAX_MESSAGES) {
+      space.messages = space.messages.slice(-SPACE_MAX_MESSAGES);
     }
     space.updatedAt = created.createdAt;
     return created;
@@ -859,8 +960,8 @@ export async function addSpaceReaction(
       createdAt: new Date().toISOString(),
     };
     space.reactions.push(created);
-    if (space.reactions.length > 40) {
-      space.reactions = space.reactions.slice(-40);
+    if (space.reactions.length > SPACE_MAX_REACTIONS) {
+      space.reactions = space.reactions.slice(-SPACE_MAX_REACTIONS);
     }
     space.updatedAt = created.createdAt;
     return created;

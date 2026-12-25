@@ -99,15 +99,22 @@ export function SpaceRoom({ code }: { code: string }) {
   const [dragging, setDragging] = useState<"vertical" | "horizontal" | null>(null);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [nowTick, setNowTick] = useState(Date.now());
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [closingSpace, setClosingSpace] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rightPaneRef = useRef<HTMLDivElement | null>(null);
   const runTestsRef = useRef<() => void>(() => undefined);
   const formatCodeRef = useRef<() => void>(() => undefined);
   const codeInitRef = useRef(false);
+  const codeDirtyRef = useRef(false);
+  const latestCodeRef = useRef(CPP_TEMPLATE);
   const statementDirtyRef = useRef(false);
   const testsDirtyRef = useRef(false);
   const lastProblemKeyRef = useRef<string | null>(null);
   const durationEditingRef = useRef(false);
+  const etagRef = useRef<string | null>(null);
+  const hadSpaceRef = useRef(false);
+  const timerRunningRef = useRef(false);
   const seenReactionIdsRef = useRef<Set<string>>(new Set());
   const reactionsInitializedRef = useRef(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -201,6 +208,8 @@ export function SpaceRoom({ code }: { code: string }) {
         reactionsInitializedRef.current = false;
       }
       lastProblemKeyRef.current = nextKey;
+      hadSpaceRef.current = true;
+      timerRunningRef.current = next.timerRunning;
       setClockOffsetMs(next.serverNowMs - Date.now());
       setSpace(next);
       setDurationDraft(next.durationMinutes);
@@ -209,7 +218,9 @@ export function SpaceRoom({ code }: { code: string }) {
       }
       queueReactionPopups(next.reactions || []);
       if (!codeInitRef.current) {
-        setCppCode(next.myCode || CPP_TEMPLATE);
+        const initialCode = next.myCode || CPP_TEMPLATE;
+        setCppCode(initialCode);
+        latestCodeRef.current = initialCode;
         codeInitRef.current = true;
       }
       if (!statementDirtyRef.current) {
@@ -222,9 +233,25 @@ export function SpaceRoom({ code }: { code: string }) {
     [queueReactionPopups]
   );
 
-  const fetchSpace = useCallback(async () => {
+  const fetchSpace = useCallback(async (force: boolean = false) => {
     try {
-      const res = await fetch(`/api/spaces/${code}`, { cache: "no-store" });
+      const headers: Record<string, string> = {};
+      if (!force && etagRef.current) {
+        headers["If-None-Match"] = etagRef.current;
+      }
+      const res = await fetch(`/api/spaces/${code}`, { cache: "no-store", headers });
+      if (res.status === 304) {
+        return;
+      }
+      if (res.status === 404) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        etagRef.current = null;
+        if (hadSpaceRef.current) {
+          setSpace(null);
+        }
+        setError(data.error || "This space was closed or expired.");
+        return;
+      }
       if (res.status === 403) {
         const data = (await res.json()) as {
           spaceName?: string;
@@ -240,6 +267,10 @@ export function SpaceRoom({ code }: { code: string }) {
         setError(data.error || "Could not load space.");
         return;
       }
+      const nextEtag = res.headers.get("etag");
+      if (nextEtag) {
+        etagRef.current = nextEtag;
+      }
       setNeedsJoin(false);
       setError(null);
       applySpaceSnapshot(data.space);
@@ -248,17 +279,57 @@ export function SpaceRoom({ code }: { code: string }) {
     }
   }, [applySpaceSnapshot, code]);
 
+  const flushCodeSave = useCallback(async () => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (!codeDirtyRef.current) return;
+    codeDirtyRef.current = false;
+    setSaveState("saving");
+    try {
+      const res = await fetch(`/api/spaces/${code}/code`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: latestCodeRef.current }),
+      });
+      setSaveState(res.ok ? "saved" : "idle");
+    } catch {
+      codeDirtyRef.current = true;
+      setSaveState("idle");
+    }
+  }, [code]);
+
   useEffect(() => {
-    void fetchSpace();
+    void fetchSpace(true);
   }, [fetchSpace]);
 
   const hasSpace = Boolean(space);
   useEffect(() => {
     if (needsJoin || !hasSpace) return;
-    const poll = setInterval(() => {
-      void fetchSpace();
-    }, 2500);
-    return () => clearInterval(poll);
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = () => {
+      if (!active) return;
+      const delay = document.hidden ? 30_000 : timerRunningRef.current ? 2_500 : 6_000;
+      timer = setTimeout(async () => {
+        await fetchSpace(false);
+        schedule();
+      }, delay);
+    };
+    const onVisibility = () => {
+      if (!document.hidden && active) {
+        if (timer) clearTimeout(timer);
+        void fetchSpace(false).then(schedule);
+      }
+    };
+    schedule();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [fetchSpace, needsJoin, hasSpace]);
 
   useEffect(() => {
@@ -390,20 +461,13 @@ export function SpaceRoom({ code }: { code: string }) {
 
   const handleCodeChange = (next: string) => {
     setCppCode(next);
+    latestCodeRef.current = next;
+    codeDirtyRef.current = true;
     setSaveState("saving");
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(async () => {
-      try {
-        const res = await fetch(`/api/spaces/${code}/code`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: next }),
-        });
-        setSaveState(res.ok ? "saved" : "idle");
-      } catch {
-        setSaveState("idle");
-      }
-    }, 600);
+    saveTimerRef.current = setTimeout(() => {
+      void flushCodeSave();
+    }, 1800);
   };
 
   const handleBeautifyCode = () => {
@@ -465,6 +529,7 @@ export function SpaceRoom({ code }: { code: string }) {
     setRunning(true);
     setRunError(null);
     try {
+      await flushCodeSave();
       const res = await fetch(`/api/spaces/${code}/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -476,7 +541,8 @@ export function SpaceRoom({ code }: { code: string }) {
         return;
       }
       setRunResult(data);
-      void fetchSpace();
+      etagRef.current = null;
+      void fetchSpace(true);
     } finally {
       setRunning(false);
     }
@@ -521,8 +587,30 @@ export function SpaceRoom({ code }: { code: string }) {
   };
 
   const handleLeave = async () => {
+    await flushCodeSave();
     await fetch(`/api/spaces/${code}/leave`, { method: "POST" });
     router.push("/spaces");
+  };
+
+  const handleCloseSpace = async () => {
+    if (!confirmClose) {
+      setConfirmClose(true);
+      setTimeout(() => setConfirmClose(false), 4000);
+      return;
+    }
+    setClosingSpace(true);
+    try {
+      const res = await fetch(`/api/spaces/${code}/close`, { method: "POST" });
+      if (res.ok) {
+        router.push("/spaces");
+      } else {
+        setConfirmClose(false);
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(data.error || "Could not close space.");
+      }
+    } finally {
+      setClosingSpace(false);
+    }
   };
 
   const syncedNowMs = nowTick + clockOffsetMs;
@@ -557,9 +645,9 @@ export function SpaceRoom({ code }: { code: string }) {
 
   useEffect(() => {
     if (liveSpace?.timerEnded && !space?.codesRevealed) {
-      void fetchSpace();
+      void flushCodeSave().then(() => fetchSpace(true));
     }
-  }, [fetchSpace, liveSpace?.timerEnded, space?.codesRevealed]);
+  }, [fetchSpace, flushCodeSave, liveSpace?.timerEnded, space?.codesRevealed]);
 
   if (loading) {
     return (
@@ -778,6 +866,21 @@ export function SpaceRoom({ code }: { code: string }) {
             >
               Leave
             </button>
+            {liveSpace.isOwner && (
+              <button
+                type="button"
+                disabled={closingSpace}
+                onClick={() => void handleCloseSpace()}
+                className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+                  confirmClose
+                    ? "border-[var(--danger)] bg-[var(--danger)] text-white"
+                    : "border-[var(--danger)]/40 text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                }`}
+                title="Close space and erase all room data"
+              >
+                {closingSpace ? "Closing…" : confirmClose ? "Erase?" : "Close"}
+              </button>
+            )}
           </div>
         </div>
 
@@ -1330,7 +1433,7 @@ export function SpaceRoom({ code }: { code: string }) {
                   <SpaceHelpDrawer
                     space={liveSpace}
                     currentCode={cppCode}
-                    onSpaceRefresh={fetchSpace}
+                    onSpaceRefresh={() => fetchSpace(true)}
                   />
                 </div>
               ) : !liveSpace.codesRevealed ? (
