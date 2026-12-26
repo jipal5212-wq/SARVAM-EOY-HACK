@@ -54,7 +54,7 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const listEndRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setLocalHints([]);
@@ -73,7 +73,9 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
   }, [solo.gaveUp]);
 
   useEffect(() => {
-    listEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
   }, [solo.messages.length]);
 
   useEffect(() => {
@@ -572,7 +574,7 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
             />
           ) : (
             <>
-              <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+              <div ref={listRef} className="flex-1 space-y-2.5 overflow-y-auto p-3">
             {solo.messages.length === 0 ? (
               <p className="py-6 text-center text-xs text-[var(--text-muted)]">
                 Click the mic to talk through your idea in Hinglish, Hindi, or English—or type below.
@@ -617,7 +619,6 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
                 </div>
               ))
             )}
-            <div ref={listEndRef} />
           </div>
 
           {lastTranscript && transcribing && (

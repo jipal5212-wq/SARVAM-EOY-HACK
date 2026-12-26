@@ -539,7 +539,7 @@ export function SoloWorkspace() {
                     Give up
                   </button>
                 )}
-                <div className="inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-xs">
+                <div className="inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-xs tabular-nums">
                   <span>{formatClock(liveElapsed)}</span>
                   <button
                     type="button"
@@ -759,19 +759,19 @@ export function SoloWorkspace() {
                 mobileTab === "dock" ? "hidden lg:flex" : "flex"
               }`}
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1.5">
-                <div className="flex items-center gap-2">
+              <div className="flex h-10 shrink-0 items-center justify-between gap-2 overflow-x-auto overflow-y-hidden border-b border-[var(--border)] bg-[var(--surface-subtle)] px-3 whitespace-nowrap">
+                <div className="flex shrink-0 items-center gap-2">
                   <span className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 font-mono text-xs font-medium">
                     solution.cpp
                   </span>
-                  <span className="hidden font-mono text-[11px] text-[var(--text-muted)] sm:inline">
+                  <span className="hidden font-mono text-[11px] text-[var(--text-muted)] xl:inline">
                     C++20 · GCC 14.1
                   </span>
-                  <span className="font-mono text-[11px] text-[var(--text-soft)]">
+                  <span className="inline-block w-14 shrink-0 font-mono text-[11px] text-[var(--text-soft)]">
                     {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : ""}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"
                     disabled={running}
@@ -817,7 +817,7 @@ export function SoloWorkspace() {
                 </div>
               </div>
 
-              <div className="min-h-0 flex-1">
+              <div className="relative min-h-0 flex-1 overflow-hidden">
                 <MonacoEditor
                   height="100%"
                   language="cpp"
@@ -862,11 +862,11 @@ export function SoloWorkspace() {
             </div>
 
             <section
-              className={`min-h-0 flex-1 flex-col bg-[var(--surface)] ${
+              className={`min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface)] ${
                 mobileTab === "code" ? "hidden lg:flex" : "flex"
               }`}
             >
-              <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1.5">
+              <div className="flex h-10 shrink-0 items-center justify-between gap-2 overflow-x-auto overflow-y-hidden border-b border-[var(--border)] bg-[var(--surface-subtle)] px-3 whitespace-nowrap">
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
@@ -1041,7 +1041,7 @@ export function SoloWorkspace() {
                   </div>
                 </div>
               ) : (
-                <div className="min-h-0 flex-1">
+                <div className="relative min-h-0 flex-1 overflow-hidden">
                   <SoloAiPanel
                     solo={liveSolo}
                     currentCode={cppCode}

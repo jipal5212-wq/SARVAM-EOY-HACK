@@ -37,7 +37,7 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const endRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setLocalHints([]);
@@ -46,7 +46,9 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
   }, [space.problem?.key, space.startedAt]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
   }, [space.aiMessages.length, space.peerMessages.length, discussMode]);
 
   useEffect(() => {
@@ -395,7 +397,7 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
             />
           ) : (
             <>
-              <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+              <div ref={listRef} className="flex-1 space-y-2.5 overflow-y-auto p-3">
             {activeMessages.length === 0 ? (
               <p className="py-5 text-center text-xs text-[var(--text-muted)]">
                 {discussMode === "ai"
@@ -439,7 +441,6 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
                 </div>
               ))
             )}
-            <div ref={endRef} />
           </div>
 
           {chatError && (
