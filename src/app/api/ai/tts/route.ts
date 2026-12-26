@@ -19,7 +19,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Open Solo first to start a session." }, { status: 401 });
   }
 
-  const rl = checkRateLimit(`ai-tts:${actorId}`, 20, 60000);
+  const rl = checkRateLimit(`ai-tts:${actorId}`, 30, 60000);
   if (!rl.ok) {
     const retryAfter = Math.max(1, Math.ceil((rl.resetAt - Date.now()) / 1000));
     return NextResponse.json(

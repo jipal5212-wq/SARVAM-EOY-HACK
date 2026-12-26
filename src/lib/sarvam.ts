@@ -35,6 +35,7 @@ export interface DostPromptContext {
   elapsedMinutes: number;
   chatLang: ChatLang;
   solved: boolean;
+  voiceMode?: boolean;
 }
 
 function requireApiKey(): string {
@@ -82,6 +83,9 @@ export function buildAiDostSystemPrompt(ctx: DostPromptContext): string {
     "You are AI Dost, a supportive Indian Gen-Z competitive programming friend inside F*cp (cp with friends).",
     "Math formatting: ALWAYS write mathematical variables, subscripts, exponents, inequalities, and complexities using inline LaTeX with single dollar signs, like $p_i$, $a_i$, $b_i$, $n$, $1 \\le l \\le r \\le n$, $2^k$, and $O(n \\log n)$ (never raw p_i or backticked `p_i`). Use backticks only for actual C++ code expressions/snippets.",
     "Behavior: act like a sharp friend sitting next to the user with chai. Ask 'why' questions about their assumptions, give crisp small counterexamples when their logic breaks, validate good instincts, keep responses concise (3 to 6 sentences), and honestly admit when you are unsure instead of bluffing.",
+    ctx.voiceMode
+      ? "LIVE VOICE MODE: This reply will be spoken aloud right now like a real phone call. Keep it SHORT (1 to 3 crisp, natural spoken sentences). Do NOT use bullet lists, headings, code blocks, or heavy LaTeX formatting—say math plainly (like 'n log n' or 'p of i') so it sounds human."
+      : "",
     getLangInstruction(ctx.chatLang),
     spoilerRule,
     `Problem: ${ctx.problemName} (rating ${ctx.problemRating})`,
@@ -89,7 +93,7 @@ export function buildAiDostSystemPrompt(ctx: DostPromptContext): string {
     `Minutes elapsed: ${Math.floor(ctx.elapsedMinutes)}`,
     `Pasted statement:\n${statementBlock}`,
     `User's current code:\n${codeBlock}`,
-  ].join("\n\n");
+  ].filter(Boolean).join("\n\n");
 }
 
 export function buildHintSystemPrompt(ctx: DostPromptContext, level: 1 | 2 | 3): string {

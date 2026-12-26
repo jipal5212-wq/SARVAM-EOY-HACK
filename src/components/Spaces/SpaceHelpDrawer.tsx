@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Lightbulb, Lock, MessageSquare, Mic, Send, Square, Users, Volume2, VolumeX } from "lucide-react";
+import { AudioLines, Lightbulb, Lock, MessageSquare, Mic, Send, Square, Users, Volume2, VolumeX } from "lucide-react";
 import { CfRichBlock } from "@/components/Solo/CfRichText";
+import { LiveVoiceOverlay, toSpeakableText } from "@/components/Voice/LiveVoiceOverlay";
 import type { ChatLang } from "@/lib/types";
 import { formatClock, type SpaceHint, type SpaceMessage, type SpaceView } from "./spaceTypes";
 
@@ -32,6 +33,7 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
   const [transcribing, setTranscribing] = useState(false);
   const [autoSpeak, setAutoSpeak] = useState(true);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [liveVoiceOpen, setLiveVoiceOpen] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -97,15 +99,7 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
     stopAudio();
     setSpeakingId(msgId);
     try {
-      const spoken = text
-        .replace(/```[\s\S]*?```/g, " code snippet ")
-        .replace(/\$\$+|\$/g, "")
-        .replace(/\\le\b/g, " less than or equal to ")
-        .replace(/\\ge\b/g, " greater than or equal to ")
-        .replace(/\\cdot\b/g, " times ")
-        .replace(/\\([a-zA-Z]+)/g, "$1 ")
-        .replace(/[_`]/g, " ")
-        .slice(0, 2400);
+      const spoken = toSpeakableText(text);
       const res = await fetch("/api/ai/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -362,14 +356,28 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
               </button>
             </div>
             {discussMode === "ai" && (
-              <button
-                type="button"
-                onClick={() => setAutoSpeak((v) => !v)}
-                className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text)]"
-              >
-                {autoSpeak ? <Volume2 className="h-3.5 w-3.5 text-[var(--accent)]" /> : <VolumeX className="h-3.5 w-3.5" />}
-                <span>{autoSpeak ? "Voice on" : "Muted"}</span>
-              </button>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopAudio();
+                    stopVoice();
+                    setLiveVoiceOpen(true);
+                  }}
+                  className="ed-btn-accent inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition"
+                >
+                  <AudioLines className="h-3.5 w-3.5" />
+                  Live Voice
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAutoSpeak((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text)]"
+                >
+                  {autoSpeak ? <Volume2 className="h-3.5 w-3.5 text-[var(--accent)]" /> : <VolumeX className="h-3.5 w-3.5" />}
+                  <span>{autoSpeak ? "Voice on" : "Muted"}</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -436,16 +444,16 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
             {discussMode === "ai" && (
               <button
                 type="button"
-                onClick={recording ? stopVoice : () => void startVoice()}
-                disabled={transcribing || sending}
-                className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition disabled:opacity-50 ${
-                  recording
-                    ? "border-[var(--danger)] bg-[var(--danger)] text-white"
-                    : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text)]"
-                }`}
-                title={recording ? "Stop recording" : "Speak via Sarvam STT"}
+                onClick={() => {
+                  stopAudio();
+                  stopVoice();
+                  setLiveVoiceOpen(true);
+                }}
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
+                title="Start live duplex voice chat"
+                aria-label="Start live duplex voice chat"
               >
-                {recording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-4 w-4" />}
+                <Mic className="h-4 w-4" />
               </button>
             )}
             <input
@@ -473,6 +481,17 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
           </form>
         </div>
       )}
+      <LiveVoiceOverlay
+        open={liveVoiceOpen}
+        onClose={() => setLiveVoiceOpen(false)}
+        discussUrl={`/api/spaces/${space.code}/discuss`}
+        problemLabel={space.problem?.key ?? space.name}
+        chatLang={chatLang}
+        onChatLangChange={setChatLang}
+        currentCode={currentCode}
+        extraDiscussBody={{ mode: "ai" }}
+        onTurnComplete={onSpaceRefresh}
+      />
     </div>
   );
 }

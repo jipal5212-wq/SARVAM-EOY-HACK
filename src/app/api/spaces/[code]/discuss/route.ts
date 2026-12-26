@@ -11,6 +11,7 @@ const schema = z.object({
   chatLang: z.enum(["hinglish", "hindi", "english"]).default("hinglish"),
   currentCode: z.string().max(60000).optional(),
   isVoice: z.boolean().optional(),
+  voiceMode: z.boolean().optional(),
 });
 
 export async function POST(
@@ -111,6 +112,7 @@ export async function POST(
       elapsedMinutes: view.elapsedMinutes,
       chatLang: parsed.data.chatLang,
       solved: view.timerEnded,
+      voiceMode: Boolean(parsed.data.voiceMode),
     },
     space.editorial
   );

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  AudioLines,
   BookOpen,
   Flag,
   Lightbulb,
@@ -14,6 +15,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { LiveVoiceOverlay, toSpeakableText } from "@/components/Voice/LiveVoiceOverlay";
 import type { ChatLang } from "@/lib/types";
 import { CfRichBlock } from "./CfRichText";
 import { formatClock, type SoloHint, type SoloMessage, type SoloView } from "./soloTypes";
@@ -48,6 +50,7 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
   const [autoSpeak, setAutoSpeak] = useState(true);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [togglingDemo, setTogglingDemo] = useState(false);
+  const [liveVoiceOpen, setLiveVoiceOpen] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -150,15 +153,7 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
     stopAudio();
     setSpeakingId(msgId);
     try {
-      const spoken = text
-        .replace(/```[\s\S]*?```/g, " code snippet ")
-        .replace(/\$\$+|\$/g, "")
-        .replace(/\\le\b/g, " less than or equal to ")
-        .replace(/\\ge\b/g, " greater than or equal to ")
-        .replace(/\\cdot\b/g, " times ")
-        .replace(/\\([a-zA-Z]+)/g, "$1 ")
-        .replace(/[_`]/g, " ")
-        .slice(0, 2400);
+      const spoken = toSpeakableText(text);
       const res = await fetch("/api/ai/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -540,14 +535,28 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
                 ? "Full solution unlocked · Sarvam 105B · Saaras STT · Bulbul TTS"
                 : "Sarvam 105B · Saaras STT · Bulbul TTS"}
             </span>
-            <button
-              type="button"
-              onClick={() => setAutoSpeak((v) => !v)}
-              className="inline-flex items-center gap-1 transition hover:text-[var(--text)]"
-            >
-              {autoSpeak ? <Volume2 className="h-3.5 w-3.5 text-[var(--accent)]" /> : <VolumeX className="h-3.5 w-3.5" />}
-              <span>{autoSpeak ? "Auto-speak on" : "Muted"}</span>
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  stopAudio();
+                  stopRecording();
+                  setLiveVoiceOpen(true);
+                }}
+                className="ed-btn-accent inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition"
+              >
+                <AudioLines className="h-3.5 w-3.5" />
+                Live Voice
+              </button>
+              <button
+                type="button"
+                onClick={() => setAutoSpeak((v) => !v)}
+                className="inline-flex items-center gap-1 transition hover:text-[var(--text)]"
+              >
+                {autoSpeak ? <Volume2 className="h-3.5 w-3.5 text-[var(--accent)]" /> : <VolumeX className="h-3.5 w-3.5" />}
+                <span>{autoSpeak ? "Auto-speak on" : "Muted"}</span>
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
@@ -619,17 +628,16 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
           >
             <button
               type="button"
-              onClick={recording ? stopRecording : () => void startRecording()}
-              disabled={transcribing || sending}
-              aria-label={recording ? "Stop recording" : "Start voice recording"}
-              title={recording ? "Stop recording & send" : "Speak via Sarvam Saaras STT"}
-              className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition disabled:opacity-50 ${
-                recording
-                  ? "border-[var(--danger)] bg-[var(--danger)] text-white"
-                  : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text)] hover:border-[var(--accent)]"
-              }`}
+              onClick={() => {
+                stopAudio();
+                stopRecording();
+                setLiveVoiceOpen(true);
+              }}
+              aria-label="Start live duplex voice chat"
+              title="Start live voice chat with Sarvam Dost"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
             >
-              {recording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-4 w-4" />}
+              <Mic className="h-4 w-4" />
             </button>
             <input
               type="text"
@@ -656,6 +664,16 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
           </form>
         </div>
       )}
+      <LiveVoiceOverlay
+        open={liveVoiceOpen}
+        onClose={() => setLiveVoiceOpen(false)}
+        discussUrl="/api/solo/discuss"
+        problemLabel={solo.problem?.key ?? "Solo"}
+        chatLang={chatLang}
+        onChatLangChange={setChatLang}
+        currentCode={currentCode}
+        onTurnComplete={onRefresh}
+      />
     </div>
   );
 }
