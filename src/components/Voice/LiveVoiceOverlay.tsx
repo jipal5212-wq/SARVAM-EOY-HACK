@@ -164,6 +164,15 @@ function computeRms(buf: Uint8Array<ArrayBuffer>): number {
   return Math.sqrt(sum / buf.length);
 }
 
+function computeFloatRms(frame: Float32Array): number {
+  if (frame.length === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < frame.length; i += 1) {
+    sum += frame[i] * frame[i];
+  }
+  return Math.sqrt(sum / frame.length);
+}
+
 function formatCallDuration(totalSeconds: number): string {
   const m = Math.floor(totalSeconds / 60);
   const s = totalSeconds % 60;
@@ -192,6 +201,9 @@ export function LiveVoiceOverlay({
   const [hearingSpeech, setHearingSpeech] = useState(false);
   const [callSeconds, setCallSeconds] = useState(0);
   const [level, setLevel] = useState(0);
+  const [micActive, setMicActive] = useState(false);
+  const [lastClipSec, setLastClipSec] = useState<number | null>(null);
+  const lastLevelPaintRef = useRef(0);
 
   const phaseRef = useRef<VoicePhase>("connecting");
   const mutedRef = useRef(false);
@@ -327,8 +339,8 @@ export function LiveVoiceOverlay({
     };
     rec.onstop = () => {
       if (!entry.submit || !aliveRef.current || entry.seq !== turnSeqRef.current) return;
-      const recMime = rec.mimeType || "audio/webm";
-      const blob = new Blob(entry.chunks, { type: recMime });
+      const cleanMime = (rec.mimeType || "audio/webm").split(";")[0]?.trim().toLowerCase() || "audio/webm";
+      const blob = new Blob(entry.chunks, { type: cleanMime });
       if (blob.size < 350) {
         if (aliveRef.current && !mutedRef.current && phaseRef.current === "listening") {
           hasSpokenRef.current = false;
@@ -337,7 +349,8 @@ export function LiveVoiceOverlay({
         }
         return;
       }
-      void processTurnRef.current(blob, entry.seq, `voice.${mimeToExt(recMime)}`);
+      setLastClipSec(Math.max(0.2, Math.round((performance.now() - speechStartedAtRef.current) / 100) / 10));
+      void processTurnRef.current(blob, entry.seq, `voice.${mimeToExt(cleanMime)}`);
     };
     recorderEntryRef.current = entry;
     try {
@@ -474,6 +487,7 @@ export function LiveVoiceOverlay({
       }
       const transcript = (sttData.transcript ?? "").trim();
       if (!transcript || transcript.replace(/[.…,!?।]/g, "").trim().length < 2) {
+        setErrorMsg("Heard audio, but speech was unclear. Speak a bit closer to the mic.");
         enterListening();
         return;
       }
@@ -648,8 +662,13 @@ export function LiveVoiceOverlay({
         const now = performance.now();
         const curPhase = phaseRef.current;
         if (curPhase === "listening") {
-          const startThresh = Math.max(0.024, noiseFloorRef.current * 2.7);
-          const keepThresh = Math.max(0.015, noiseFloorRef.current * 1.9);
+          const startThresh = Math.max(0.02, noiseFloorRef.current * 2.4);
+          const keepThresh = Math.max(0.013, noiseFloorRef.current * 1.7);
+          const paintNow = performance.now();
+          if (paintNow - lastLevelPaintRef.current >= 55) {
+            lastLevelPaintRef.current = paintNow;
+            setMicActive(rms >= keepThresh);
+          }
           if (!hasSpokenRef.current && rms < startThresh * 0.8) {
             noiseFloorRef.current = noiseFloorRef.current * 0.96 + rms * 0.04;
           }
@@ -709,17 +728,26 @@ export function LiveVoiceOverlay({
       const vadMod = await import("@ricky0123/vad-web");
       if (!aliveRef.current) return;
       const myVad = await vadMod.MicVAD.new({
+        model: "legacy",
         onnxWASMBasePath: ORT_WASM_BASE,
         baseAssetPath: VAD_ASSET_BASE,
-        positiveSpeechThreshold: 0.55,
-        negativeSpeechThreshold: 0.35,
-        redemptionMs: 700,
-        minSpeechMs: 240,
-        onFrameProcessed: (probs) => {
+        processorType: "auto",
+        positiveSpeechThreshold: 0.42,
+        negativeSpeechThreshold: 0.28,
+        redemptionMs: 750,
+        minSpeechMs: 180,
+        onFrameProcessed: (probs, frame) => {
           if (!aliveRef.current || mutedRef.current) return;
           const p = typeof probs?.isSpeech === "number" ? probs.isSpeech : 0;
-          smoothLevelRef.current = smoothLevelRef.current * 0.7 + p * 0.3;
-          setLevel(smoothLevelRef.current);
+          const rms = frame ? computeFloatRms(frame) : 0;
+          const combined = Math.max(p, Math.min(1, rms * 14));
+          smoothLevelRef.current = smoothLevelRef.current * 0.65 + combined * 0.35;
+          const now = performance.now();
+          if (now - lastLevelPaintRef.current >= 55) {
+            lastLevelPaintRef.current = now;
+            setLevel(smoothLevelRef.current);
+            setMicActive(rms > 0.012 || p > 0.35);
+          }
         },
         onSpeechStart: () => {
           if (!aliveRef.current || mutedRef.current) return;
@@ -733,6 +761,7 @@ export function LiveVoiceOverlay({
             return;
           }
           if (phaseRef.current === "listening") {
+            setErrorMsg(null);
             setHearingSpeech(true);
           }
         },
@@ -749,11 +778,12 @@ export function LiveVoiceOverlay({
             bargeTimerRef.current = null;
           }
           if (!aliveRef.current || mutedRef.current) return;
-          if (audio.length < 3200) {
+          if (audio.length < 2800) {
             setHearingSpeech(false);
             return;
           }
           const wavBlob = encodePcm16Wav(audio, 16000);
+          setLastClipSec(Math.round((audio.length / 16000) * 10) / 10);
           if (phaseRef.current === "speaking" || phaseRef.current === "thinking") {
             cancelInflight();
           }
@@ -771,7 +801,8 @@ export function LiveVoiceOverlay({
       await myVad.start();
       enterListening();
       return;
-    } catch {
+    } catch (err) {
+      console.warn("[voice] Silero VAD unavailable, falling back to browser mic recorder:", err);
       if (!aliveRef.current) return;
     }
 
@@ -920,19 +951,23 @@ export function LiveVoiceOverlay({
 
   const statusText =
     phase === "connecting"
-      ? "Loading voice detector…"
+      ? "Opening microphone…"
       : phase === "listening"
         ? hearingSpeech
           ? "Hearing you…"
-          : "Listening"
+          : micActive
+            ? "Mic active · Listening"
+            : "Listening · Speak now"
         : phase === "thinking"
           ? thinkStep === "transcribing"
-            ? "Transcribing…"
+            ? lastClipSec
+              ? `Transcribing ${lastClipSec}s…`
+              : "Transcribing…"
             : thinkStep === "voicing"
-              ? "Synthesizing…"
+              ? "Simran is replying…"
               : "Thinking…"
           : phase === "speaking"
-            ? "Speaking"
+            ? "Simran is speaking"
             : phase === "muted"
               ? "Muted"
               : "Paused";
@@ -1011,6 +1046,30 @@ export function LiveVoiceOverlay({
             {phase === "error" && <RotateCcw className="h-6 w-6 text-white" />}
           </span>
         </button>
+
+        {phase !== "connecting" && phase !== "error" && !muted && (
+          <div className="flex h-4 items-center gap-1" aria-hidden="true">
+            {[0.45, 0.85, 1.0, 0.75, 0.5].map((w, i) => {
+              const barHeight = Math.max(
+                4,
+                Math.round(Math.min(16, (phase === "speaking" ? 0.65 : level) * w * 22))
+              );
+              return (
+                <span
+                  key={i}
+                  className={`w-1 rounded-full transition-all duration-75 ${
+                    hearingSpeech || micActive
+                      ? "bg-[var(--success)]"
+                      : phase === "speaking"
+                        ? "bg-[var(--accent)]"
+                        : "bg-[var(--border-strong)]"
+                  }`}
+                  style={{ height: `${barHeight}px` }}
+                />
+              );
+            })}
+          </div>
+        )}
 
         {errorMsg ? (
           <p role="alert" className="max-w-xs text-xs text-[var(--danger)]">

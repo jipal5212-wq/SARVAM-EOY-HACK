@@ -378,9 +378,13 @@ export async function sarvamStt(
   const timer = setTimeout(() => controller.abort(), 25000);
 
   try {
+    const cleanMime = (mimeType.split(";")[0]?.trim().toLowerCase() || "audio/webm").replace(
+      /^video\/webm$/,
+      "audio/webm"
+    );
     const form = new FormData();
     const blob = new Blob([new Uint8Array(audioBuffer)], {
-      type: mimeType || "audio/webm",
+      type: cleanMime,
     });
     form.append("file", blob, filename || "voice.webm");
     form.append("model", "saaras:v4");

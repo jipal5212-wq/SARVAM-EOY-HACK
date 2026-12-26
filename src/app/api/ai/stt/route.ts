@@ -6,6 +6,29 @@ import { sarvamStt } from "@/lib/sarvam";
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const ALLOWED_MIME_RE = /^(audio\/|video\/webm|application\/octet-stream)/i;
 
+function normalizeAudioMime(raw: string): { mime: string; ext: string } {
+  const base = raw.split(";")[0]?.trim().toLowerCase() || "audio/webm";
+  if (base === "audio/x-wav" || base === "audio/wave" || base === "audio/wav") {
+    return { mime: "audio/wav", ext: "wav" };
+  }
+  if (base === "video/webm" || base === "audio/webm") {
+    return { mime: "audio/webm", ext: "webm" };
+  }
+  if (base === "audio/mp4" || base === "audio/m4a" || base === "audio/x-m4a") {
+    return { mime: "audio/mp4", ext: "mp4" };
+  }
+  if (base === "audio/ogg" || base === "audio/opus") {
+    return { mime: "audio/ogg", ext: "ogg" };
+  }
+  if (base === "audio/mpeg" || base === "audio/mp3") {
+    return { mime: "audio/mpeg", ext: "mp3" };
+  }
+  if (base === "audio/flac") {
+    return { mime: "audio/flac", ext: "flac" };
+  }
+  return { mime: "audio/webm", ext: "webm" };
+}
+
 export async function POST(req: Request) {
   const { guestId, isNew } = await resolveGuestSession(req);
   const ip = getClientIp(req);
@@ -48,12 +71,13 @@ export async function POST(req: Request) {
     return res;
   }
 
-  const mimeType = audio.type || "audio/webm";
-  if (!ALLOWED_MIME_RE.test(mimeType)) {
+  const rawMime = audio.type || "audio/webm";
+  if (!ALLOWED_MIME_RE.test(rawMime)) {
     const res = NextResponse.json({ error: "Unsupported audio format." }, { status: 400 });
     if (isNew) attachGuestCookie(res, guestId, req);
     return res;
   }
+  const { mime: mimeType, ext } = normalizeAudioMime(rawMime);
 
   const chatLangRaw = formData.get("chatLang");
   const chatLang = typeof chatLangRaw === "string" ? chatLangRaw : "";
@@ -61,7 +85,8 @@ export async function POST(req: Request) {
     chatLang === "english" ? "en-IN" : chatLang === "hindi" ? "hi-IN" : "unknown";
 
   const buffer = Buffer.from(await audio.arrayBuffer());
-  const filename = audio instanceof File && audio.name ? audio.name : "voice.webm";
+  const rawName = audio instanceof File && audio.name ? audio.name : `voice.${ext}`;
+  const filename = rawName.includes(".") ? rawName : `voice.${ext}`;
 
   try {
     const result = await sarvamStt(buffer, filename, mimeType, languageCode, "codemix");
