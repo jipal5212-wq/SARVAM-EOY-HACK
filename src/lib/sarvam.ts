@@ -419,8 +419,8 @@ export async function sarvamStt(
   }
 }
 
-export const TTS_DEFAULT_SPEAKER_HI = "amit_hi_conversational";
-export const TTS_DEFAULT_SPEAKER_EN = "aayan_hi_conversational";
+export const TTS_DEFAULT_SPEAKER_HI = "simran_enhi_companion";
+export const TTS_DEFAULT_SPEAKER_EN = "simran_en_conversation";
 
 export function defaultTtsSpeakerForLang(languageCode: string): string {
   return languageCode.startsWith("en") ? TTS_DEFAULT_SPEAKER_EN : TTS_DEFAULT_SPEAKER_HI;

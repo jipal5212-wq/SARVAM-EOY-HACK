@@ -9,10 +9,14 @@ import {
 } from "@/lib/sarvam";
 
 const ALLOWED_SPEAKERS = [
+  "simran_enhi_companion",
+  "simran_en_conversation",
+  "ishita_enhi_companion",
+  "kavya_hi_conversational",
+  "shalini_enhi_companion",
+  "aparna_en_companion",
   "amit_hi_conversational",
   "aayan_hi_conversational",
-  "ashutosh_hi_conversational",
-  "shubh_enhi_ads",
 ] as const;
 
 const ttsSchema = z.object({
