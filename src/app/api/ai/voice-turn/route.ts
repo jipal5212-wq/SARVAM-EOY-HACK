@@ -7,6 +7,7 @@ import {
   buildSpaceDiscussPrompt,
   chatLangToSarvamCode,
   defaultTtsSpeakerForLang,
+  getVoiceStyleFewShot,
   sarvamChatStream,
   sarvamTts,
 } from "@/lib/sarvam";
@@ -249,12 +250,13 @@ export async function POST(req: NextRequest) {
         for await (const delta of sarvamChatStream(
           [
             { role: "system", content: systemPrompt },
+            ...getVoiceStyleFewShot(d.chatLang),
             ...history,
             { role: "user", content: d.content },
           ],
           {
             model: "sarvam-105b-conversations",
-            temperature: 0.72,
+            temperature: 0.74,
             maxTokens: 185,
             timeoutMs: 18000,
           }
