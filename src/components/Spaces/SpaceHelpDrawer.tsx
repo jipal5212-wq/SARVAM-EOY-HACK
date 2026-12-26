@@ -3,7 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import { AudioLines, Lightbulb, Lock, MessageSquare, Mic, Send, Square, Users, Volume2, VolumeX } from "lucide-react";
 import { CfRichBlock } from "@/components/Solo/CfRichText";
-import { LiveVoiceOverlay, toSpeakableText } from "@/components/Voice/LiveVoiceOverlay";
+import {
+  base64WavToBlobUrl,
+  LiveVoiceOverlay,
+  toSpeakableText,
+  unlockVoiceAudio,
+} from "@/components/Voice/LiveVoiceOverlay";
 import type { ChatLang } from "@/lib/types";
 import { formatClock, type SpaceHint, type SpaceMessage, type SpaceView } from "./spaceTypes";
 
@@ -29,14 +34,11 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
   const [draftMsg, setDraftMsg] = useState("");
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
-  const [recording, setRecording] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
   const [autoSpeak, setAutoSpeak] = useState(true);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [liveVoiceOpen, setLiveVoiceOpen] = useState(false);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -54,9 +56,7 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
   useEffect(() => {
     return () => {
       if (audioRef.current) audioRef.current.pause();
-      if (recorderRef.current && recorderRef.current.state !== "inactive") {
-        recorderRef.current.stop();
-      }
+      if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
     };
   }, []);
 
@@ -87,8 +87,14 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
 
   const stopAudio = () => {
     if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
       audioRef.current.pause();
       audioRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
     }
     setSpeakingId(null);
   };
@@ -116,17 +122,19 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
         setSpeakingId(null);
         return;
       }
-      const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
+      const url = base64WavToBlobUrl(data.audioBase64);
+      audioUrlRef.current = url;
+      const audio = new Audio(url);
       audioRef.current = audio;
-      audio.onended = () => setSpeakingId(null);
-      audio.onerror = () => setSpeakingId(null);
+      audio.onended = () => stopAudio();
+      audio.onerror = () => stopAudio();
       await audio.play();
     } catch {
-      setSpeakingId(null);
+      stopAudio();
     }
   };
 
-  const sendMessage = async (text: string, isVoice: boolean = false) => {
+  const sendMessage = async (text: string) => {
     const clean = text.trim();
     if (!clean || sending) return;
     setSending(true);
@@ -140,7 +148,7 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
           content: clean,
           chatLang,
           currentCode,
-          isVoice,
+          isVoice: false,
         }),
       });
       const data = (await res.json()) as { assistantMessage?: SpaceMessage; error?: string };
@@ -158,58 +166,10 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
     }
   };
 
-  const startVoice = async () => {
-    setChatError(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const preferred = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
-      const mime = preferred.find(
-        (t) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(t)
-      );
-      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
-      chunksRef.current = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunksRef.current.push(ev.data);
-      };
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((tr) => tr.stop());
-        const recMime = recorder.mimeType || "audio/webm";
-        const ext = recMime.includes("mp4") ? "mp4" : "webm";
-        const blob = new Blob(chunksRef.current, { type: recMime });
-        if (blob.size < 200) {
-          setChatError("Audio clip was too short.");
-          return;
-        }
-        setTranscribing(true);
-        try {
-          const form = new FormData();
-          form.append("audio", blob, `voice.${ext}`);
-          form.append("chatLang", chatLang);
-          const res = await fetch("/api/ai/stt", { method: "POST", body: form });
-          const data = (await res.json()) as { transcript?: string; error?: string };
-          if (!res.ok || !data.transcript) {
-            setChatError(data.error || "Could not transcribe voice.");
-            return;
-          }
-          setDraftMsg(data.transcript);
-          await sendMessage(data.transcript, true);
-        } finally {
-          setTranscribing(false);
-        }
-      };
-      recorderRef.current = recorder;
-      recorder.start();
-      setRecording(true);
-    } catch {
-      setChatError("Microphone permission denied. Type your message instead.");
-    }
-  };
-
-  const stopVoice = () => {
-    if (recorderRef.current && recorderRef.current.state !== "inactive") {
-      recorderRef.current.stop();
-    }
-    setRecording(false);
+  const openLiveVoice = () => {
+    unlockVoiceAudio();
+    stopAudio();
+    setLiveVoiceOpen(true);
   };
 
   const activeMessages = discussMode === "ai" ? space.aiMessages : space.peerMessages;
@@ -361,11 +321,7 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
               <div className="flex items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    stopAudio();
-                    stopVoice();
-                    setLiveVoiceOpen(true);
-                  }}
+                  onClick={openLiveVoice}
                   className="ed-btn-accent inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition"
                 >
                   <AudioLines className="h-3.5 w-3.5" />
@@ -398,102 +354,91 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
           ) : (
             <>
               <div ref={listRef} className="flex-1 space-y-2.5 overflow-y-auto p-3">
-            {activeMessages.length === 0 ? (
-              <p className="py-5 text-center text-xs text-[var(--text-muted)]">
-                {discussMode === "ai"
-                  ? "Use the mic or type below to discuss with Sarvam Dost."
-                  : "Discuss approaches with everyone in this space."}
-              </p>
-            ) : (
-              activeMessages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`rounded-xl border border-[var(--border)] px-3 py-2.5 text-sm ${
-                    msg.role === "assistant" ? "bg-[var(--surface-subtle)]" : "bg-[var(--surface)]"
-                  }`}
-                >
-                  <div className="mb-1 flex items-center justify-between text-[11px]">
-                    <span className={msg.role === "assistant" ? "font-medium text-[var(--accent)]" : "font-medium text-[var(--text-muted)]"}>
-                      {msg.authorHandle}
-                      {msg.source === "voice" ? " · voice" : ""}
-                    </span>
-                    {msg.role === "assistant" && (
-                      <button
-                        type="button"
-                        onClick={() => void speakText(msg.id, msg.content)}
-                        className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text)]"
-                      >
-                        {speakingId === msg.id ? <Square className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
-                        <span>{speakingId === msg.id ? "Stop" : "Play"}</span>
-                      </button>
-                    )}
-                  </div>
-                  {msg.role === "assistant" ? (
+                {activeMessages.length === 0 ? (
+                  <p className="py-5 text-center text-xs text-[var(--text-muted)]">
+                    {discussMode === "ai"
+                      ? "Click Live Voice to talk naturally with Sarvam Dost—or type below."
+                      : "Discuss approaches with everyone in this space."}
+                  </p>
+                ) : (
+                  activeMessages.map((msg) => (
                     <div
-                      className="text-[14.5px] leading-[1.6] text-[var(--text)]"
-                      style={{ fontFamily: 'Georgia, "Times New Roman", Cambria, serif' }}
+                      key={msg.id}
+                      className={`rounded-xl border border-[var(--border)] px-3 py-2.5 text-sm ${
+                        msg.role === "assistant" ? "bg-[var(--surface-subtle)]" : "bg-[var(--surface)]"
+                      }`}
                     >
-                      <CfRichBlock text={msg.content} blockKey={`sp-msg-${msg.id}`} />
+                      <div className="mb-1 flex items-center justify-between text-[11px]">
+                        <span className={msg.role === "assistant" ? "font-medium text-[var(--accent)]" : "font-medium text-[var(--text-muted)]"}>
+                          {msg.authorHandle}
+                          {msg.source === "voice" ? " · voice" : ""}
+                        </span>
+                        {msg.role === "assistant" && (
+                          <button
+                            type="button"
+                            onClick={() => void speakText(msg.id, msg.content)}
+                            className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text)]"
+                          >
+                            {speakingId === msg.id ? <Square className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                            <span>{speakingId === msg.id ? "Stop" : "Play"}</span>
+                          </button>
+                        )}
+                      </div>
+                      {msg.role === "assistant" ? (
+                        <div
+                          className="text-[14.5px] leading-[1.6] text-[var(--text)]"
+                          style={{ fontFamily: 'Georgia, "Times New Roman", Cambria, serif' }}
+                        >
+                          <CfRichBlock text={msg.content} blockKey={`sp-msg-${msg.id}`} />
+                        </div>
+                      ) : (
+                        <p className="whitespace-pre-wrap leading-relaxed text-[var(--text)]">{msg.content}</p>
+                      )}
                     </div>
-                  ) : (
-                    <p className="whitespace-pre-wrap leading-relaxed text-[var(--text)]">{msg.content}</p>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
+                  ))
+                )}
+              </div>
 
-          {chatError && (
-            <p className="mx-3 mb-2 rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-1.5 text-xs text-[var(--danger)]">
-              {chatError}
-            </p>
-          )}
+              {chatError && (
+                <p className="mx-3 mb-2 rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-1.5 text-xs text-[var(--danger)]">
+                  {chatError}
+                </p>
+              )}
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void sendMessage(draftMsg, false);
-            }}
-            className="flex items-center gap-2 border-t border-[var(--border)] p-2.5"
-          >
-            {discussMode === "ai" && (
-              <button
-                type="button"
-                onClick={() => {
-                  stopAudio();
-                  stopVoice();
-                  setLiveVoiceOpen(true);
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void sendMessage(draftMsg);
                 }}
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
-                title="Start live duplex voice chat"
-                aria-label="Start live duplex voice chat"
+                className="flex items-center gap-2 border-t border-[var(--border)] p-2.5"
               >
-                <Mic className="h-4 w-4" />
-              </button>
-            )}
-            <input
-              type="text"
-              value={draftMsg}
-              onChange={(e) => setDraftMsg(e.target.value)}
-              disabled={transcribing}
-              placeholder={
-                transcribing
-                  ? "Transcribing…"
-                  : discussMode === "ai"
-                    ? "Talk through your approach…"
-                    : "Message your space…"
-              }
-              className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
-            />
-            <button
-              type="submit"
-              disabled={sending || transcribing || !draftMsg.trim()}
-              className="ed-btn-accent inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg disabled:opacity-50"
-              aria-label="Send"
-            >
-              <Send className="h-3.5 w-3.5" />
-            </button>
-          </form>
+                {discussMode === "ai" && (
+                  <button
+                    type="button"
+                    onClick={openLiveVoice}
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
+                    title="Start live duplex voice chat"
+                    aria-label="Start live duplex voice chat"
+                  >
+                    <Mic className="h-4 w-4" />
+                  </button>
+                )}
+                <input
+                  type="text"
+                  value={draftMsg}
+                  onChange={(e) => setDraftMsg(e.target.value)}
+                  placeholder={discussMode === "ai" ? "Talk through your approach…" : "Message your space…"}
+                  className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
+                />
+                <button
+                  type="submit"
+                  disabled={sending || !draftMsg.trim()}
+                  className="ed-btn-accent inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg disabled:opacity-50"
+                  aria-label="Send"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                </button>
+              </form>
             </>
           )}
         </div>

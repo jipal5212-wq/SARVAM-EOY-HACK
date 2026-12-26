@@ -1,18 +1,13 @@
 import { NextResponse } from "next/server";
-import { getSessionUser } from "@/lib/auth";
-import { readGuestId } from "@/lib/guest";
+import { attachGuestCookie, resolveGuestSession } from "@/lib/guest";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { sarvamStt } from "@/lib/sarvam";
 
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 
 export async function POST(req: Request) {
-  const user = await getSessionUser(req);
-  const guestId = user ? null : await readGuestId(req);
-  const actorId = user?.id ?? (guestId ? `guest:${guestId}` : null);
-  if (!actorId) {
-    return NextResponse.json({ error: "Open Solo first to start a session." }, { status: 401 });
-  }
+  const { guestId, isNew } = await resolveGuestSession(req);
+  const actorId = `guest:${guestId}`;
 
   const rl = checkRateLimit(`ai-stt:${actorId}`, 30, 60000);
   if (!rl.ok) {
@@ -55,11 +50,13 @@ export async function POST(req: Request) {
 
   try {
     const result = await sarvamStt(buffer, filename, mimeType, languageCode, "codemix");
-    return NextResponse.json({
+    const res = NextResponse.json({
       transcript: result.transcript,
       languageCode: result.languageCode,
       languageProbability: result.languageProbability,
     });
+    if (isNew) attachGuestCookie(res, guestId);
+    return res;
   } catch (err) {
     const message = err instanceof Error ? err.message : "Speech recognition failed.";
     return NextResponse.json({ error: message }, { status: 502 });

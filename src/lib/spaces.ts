@@ -2,6 +2,7 @@ import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
 import type { StructuredCfStatement } from "./cf-dataset";
+import { getDataDir } from "./data-dir";
 import type { EditorialBrief } from "./sarvam";
 import type { ChatLang, CfProblem } from "./types";
 
@@ -205,8 +206,6 @@ export interface SpaceSummary {
   editorialStatus: EditorialStatus;
   updatedAt: string;
 }
-
-import { getDataDir } from "./data-dir";
 
 interface SpacesStoreData {
   spaces: SpaceRecord[];

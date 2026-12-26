@@ -2,6 +2,7 @@ import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
 import type { StructuredCfStatement } from "./cf-dataset";
+import { getDataDir } from "./data-dir";
 import type { EditorialBrief } from "./sarvam";
 import { DEFAULT_CPP_TEMPLATE } from "./spaces";
 import type { ChatLang, CfProblem } from "./types";
@@ -101,8 +102,6 @@ export interface SoloView {
   messages: SoloMessage[];
   updatedAt: string;
 }
-
-import { getDataDir } from "./data-dir";
 
 interface SoloStoreData {
   sessions: SoloSessionRecord[];
@@ -314,17 +313,6 @@ export async function setSoloProblem(
         ? datasetCases
         : [{ id: crypto.randomUUID(), input: "", expected: "" }];
     session.updatedAt = new Date().toISOString();
-    return session;
-  });
-}
-
-export async function startSoloTimer(guestId: string): Promise<SoloSessionRecord> {
-  return mutateSolo((store) => {
-    const session = ensureSession(store, guestId);
-    if (!session.startedAt && session.problem) {
-      session.startedAt = new Date().toISOString();
-      session.updatedAt = session.startedAt;
-    }
     return session;
   });
 }

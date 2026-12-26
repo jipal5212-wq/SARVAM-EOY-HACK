@@ -94,7 +94,7 @@ SARVAM_API_KEY=your_key_here
 ```
 
 Everything else in `.env.example` is optional:
-- Without Supabase keys, Solo and Spaces run directly on a local JSON store (`.cp-era-data/`, gitignored).
+- Solo and Spaces run directly with zero login on a local JSON store (`.cp-era-data/`, gitignored; `/tmp/fcp-data` on Vercel).
 - Without `JUDGE0_API_URL` / `JUDGE0_API_KEY`, C++20 runs fall back to Godbolt GCC 14.1 and Wandbox automatically.
 
 Start the dev server:
@@ -124,23 +124,24 @@ src/
     spaces/                  Create/join hub + live 5-person room ([code])
     api/solo/                Solo problem, timer, run, hints, discuss, give up
     api/spaces/              Room lifecycle, host controls, emoji, run, AI
-    api/ai/                  Server routes for Sarvam chat, hints, STT, TTS
-    dashboard/ quest/        Additional legacy/optional Supabase views
-    friends/ onboarding/
+    api/ai/                  Server routes for Sarvam STT & TTS
   components/
+    Nav.tsx                  F*cp logo & icon
     Solo/                    Codeforces statement, KaTeX renderer, AI panel
     Spaces/                  Hub, room workspace, read-only code viewer
+    Voice/                   Inline full-duplex Live Voice orb
     ThemeContext.tsx         Warm light/dark editorial theme
   lib/
     cf-dataset.ts            Hugging Face open-r1/codeforces loader + cache
+    codeforces.ts            Codeforces problem metadata lookup
     cpp-runner.ts            C++20 execution (Judge0 -> Godbolt -> Wandbox)
+    data-dir.ts              Local .cp-era-data / Vercel /tmp directory helper
     format-cpp.ts            Zero-dependency C++ code beautifier
+    guest.ts                 HttpOnly guest cookie session
     sarvam.ts                Sarvam chat, hint, and editorial prompts
     sarvam-editorial-search.ts  Managed Agent web search fallback
-    solo.ts / spaces.ts      Local persistence & server-side timer/privacy rules
+    solo.ts / spaces.ts      Persistence, timer/privacy rules, auto-expiry
 public/                      F*cp logos and icon
-supabase/schema.sql          Optional Supabase schema
-data/memes.json              Focus & verdict meme captions
 main.py, test_*.py           Standalone Sarvam Python SDK experiments
 ```
 
@@ -163,5 +164,5 @@ python main.py
 
 - **No scraping, no auto-submit:** Codeforces pages are behind Cloudflare, and submitting should happen on your own account. Statements come from the public `open-r1/codeforces` dataset (2010 to early 2025); if a brand-new problem isn't there, you can paste the statement and let Sarvam search for the editorial.
 - **No secrets in the client:** `SARVAM_API_KEY` stays strictly server-side. Local state (`.cp-era-data/`), `.env`, virtual environments, and build outputs are gitignored.
-- **Legacy pages:** Earlier auth/dashboard/quest routes exist behind optional Supabase env vars, while the core **Solo** and **Spaces** experience works immediately with zero login.
+- **Zero-login Rooms:** Closed and idle Spaces auto-erase (members silent for `120s` are pruned, rooms expire `1h` after timer end or `2h` idle).
 - **Code editor focus:** C++20 only right now, to keep compilation and templates fast.

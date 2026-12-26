@@ -87,6 +87,8 @@ export function SoloWorkspace() {
   const runTestsRef = useRef<() => void>(() => undefined);
   const formatCodeRef = useRef<() => void>(() => undefined);
   const codeInitRef = useRef(false);
+  const codeDirtyRef = useRef(false);
+  const latestCodeRef = useRef(CPP_TEMPLATE);
   const stmtDirtyRef = useRef(false);
   const testsDirtyRef = useRef(false);
   const lastKeyRef = useRef<string | null>(null);
@@ -156,12 +158,15 @@ export function SoloWorkspace() {
       setRunResult(null);
       setRunError(null);
       stmtDirtyRef.current = false;
+      testsDirtyRef.current = false;
       setStatementNotice(null);
     }
     lastKeyRef.current = nextKey;
     setSolo(next);
     if (!codeInitRef.current) {
-      setCppCode(next.code || CPP_TEMPLATE);
+      const initialCode = next.code || CPP_TEMPLATE;
+      setCppCode(initialCode);
+      latestCodeRef.current = initialCode;
       codeInitRef.current = true;
     }
     if (!stmtDirtyRef.current) {
@@ -258,22 +263,36 @@ export function SoloWorkspace() {
     setMobileTab("dock");
   };
 
+  const flushCodeSave = useCallback(async () => {
+    if (codeTimerRef.current) {
+      clearTimeout(codeTimerRef.current);
+      codeTimerRef.current = null;
+    }
+    if (!codeDirtyRef.current) return;
+    codeDirtyRef.current = false;
+    setSaveState("saving");
+    try {
+      const res = await fetch("/api/solo/code", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: latestCodeRef.current }),
+      });
+      setSaveState(res.ok ? "saved" : "idle");
+    } catch {
+      codeDirtyRef.current = true;
+      setSaveState("idle");
+    }
+  }, []);
+
   const handleCodeChange = (next: string) => {
     setCppCode(next);
+    latestCodeRef.current = next;
+    codeDirtyRef.current = true;
     setSaveState("saving");
     if (codeTimerRef.current) clearTimeout(codeTimerRef.current);
-    codeTimerRef.current = setTimeout(async () => {
-      try {
-        const res = await fetch("/api/solo/code", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: next }),
-        });
-        setSaveState(res.ok ? "saved" : "idle");
-      } catch {
-        setSaveState("idle");
-      }
-    }, 600);
+    codeTimerRef.current = setTimeout(() => {
+      void flushCodeSave();
+    }, 1200);
   };
 
   const persistTests = (next: SoloTestCase[]) => {
@@ -339,6 +358,7 @@ export function SoloWorkspace() {
     setRunning(true);
     setRunError(null);
     try {
+      await flushCodeSave();
       const res = await fetch("/api/solo/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

@@ -1,5 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
+import { getDataDir } from "./data-dir";
 
 export interface StructuredCfStatement {
   id: string;
@@ -35,8 +36,6 @@ interface HfRow {
   note?: string | null;
   editorial?: string | null;
 }
-
-import { getDataDir } from "./data-dir";
 
 const HF_BASE = "https://datasets-server.huggingface.co/filter";
 const CACHE_DIR = getDataDir();

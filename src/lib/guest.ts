@@ -50,6 +50,7 @@ export function attachGuestCookie(res: NextResponse, guestId: string): NextRespo
   res.cookies.set(GUEST_COOKIE_NAME, guestId, {
     httpOnly: true,
     sameSite: "lax",
+    secure: Boolean(process.env.VERCEL),
     path: "/",
     maxAge: 60 * 60 * 24 * 30,
   });

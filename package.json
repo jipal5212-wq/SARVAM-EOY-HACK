@@ -9,11 +9,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@excalidraw/excalidraw": "^0.18.1",
     "@monaco-editor/react": "^4.7.0",
     "@sarvam/managed-agents": "^0.2.0",
-    "@supabase/ssr": "^0.12.7",
-    "@supabase/supabase-js": "^2.121.0",
     "@types/katex": "^0.16.8",
     "katex": "^0.19.2",
     "lucide-react": "^1.96.0",

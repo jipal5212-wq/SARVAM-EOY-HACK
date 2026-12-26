@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Mic, MicOff, PhoneOff } from "lucide-react";
+import { ArrowUp, Mic, MicOff, PhoneOff, RotateCcw } from "lucide-react";
 import type { ChatLang } from "@/lib/types";
 
 type VoicePhase = "connecting" | "listening" | "thinking" | "speaking" | "muted" | "error";
+type ThinkStep = "transcribing" | "replying" | "voicing";
 
 interface LiveVoiceOverlayProps {
   open: boolean;
@@ -18,8 +19,53 @@ interface LiveVoiceOverlayProps {
   onTurnComplete?: () => Promise<void>;
 }
 
+const SILENT_WAV_DATA_URL =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
+let sharedAudioEl: HTMLAudioElement | null = null;
+
+function getSharedAudio(): HTMLAudioElement {
+  if (!sharedAudioEl) {
+    sharedAudioEl = new Audio();
+    sharedAudioEl.preload = "auto";
+  }
+  return sharedAudioEl;
+}
+
+export function unlockVoiceAudio(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const el = getSharedAudio();
+    el.muted = true;
+    el.src = SILENT_WAV_DATA_URL;
+    const p = el.play();
+    if (p && typeof p.then === "function") {
+      p.then(() => {
+        el.pause();
+        el.currentTime = 0;
+        el.muted = false;
+      }).catch(() => {
+        el.muted = false;
+      });
+    } else {
+      el.muted = false;
+    }
+  } catch {
+    return;
+  }
+}
+
+export function base64WavToBlobUrl(audioBase64: string): string {
+  const binary = window.atob(audioBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+}
+
 export function toSpeakableText(text: string): string {
-  return text
+  const clean = text
     .replace(/```[\s\S]*?```/g, " code snippet ")
     .replace(/\$\$+|\$/g, "")
     .replace(/\\le\b/g, " less than or equal to ")
@@ -32,8 +78,11 @@ export function toSpeakableText(text: string): string {
     .replace(/\\([a-zA-Z]+)/g, "$1 ")
     .replace(/[*#_`~>]/g, " ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 1200);
+    .trim();
+  if (clean.length <= 900) return clean;
+  const sliced = clean.slice(0, 900);
+  const lastPeriod = Math.max(sliced.lastIndexOf("."), sliced.lastIndexOf("?"), sliced.lastIndexOf("!"));
+  return lastPeriod > 200 ? sliced.slice(0, lastPeriod + 1) : sliced;
 }
 
 function pickRecorderMime(): string | undefined {
@@ -64,6 +113,7 @@ export function LiveVoiceOverlay({
   onTurnComplete,
 }: LiveVoiceOverlayProps) {
   const [phase, setPhase] = useState<VoicePhase>("connecting");
+  const [thinkStep, setThinkStep] = useState<ThinkStep>("transcribing");
   const [hearingSpeech, setHearingSpeech] = useState(false);
   const [userCaption, setUserCaption] = useState("");
   const [aiCaption, setAiCaption] = useState("");
@@ -72,6 +122,7 @@ export function LiveVoiceOverlay({
 
   const orbScaleRef = useRef<HTMLDivElement | null>(null);
   const ringRef = useRef<HTMLDivElement | null>(null);
+  const barRefs = useRef<Array<HTMLDivElement | null>>([null, null, null, null, null]);
   const phaseRef = useRef<VoicePhase>("connecting");
   const mutedRef = useRef(false);
   const aliveRef = useRef(false);
@@ -82,11 +133,7 @@ export function LiveVoiceOverlay({
   const micCtxRef = useRef<AudioContext | null>(null);
   const micAnalyserRef = useRef<AnalyserNode | null>(null);
   const micBufRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
-
-  const audioElRef = useRef<HTMLAudioElement | null>(null);
-  const ttsAnalyserRef = useRef<AnalyserNode | null>(null);
-  const ttsBufRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
-  const ttsRoutedRef = useRef(false);
+  const currentBlobUrlRef = useRef<string | null>(null);
 
   const recorderEntryRef = useRef<{
     rec: MediaRecorder;
@@ -99,7 +146,7 @@ export function LiveVoiceOverlay({
   const lastVoiceAtRef = useRef(0);
   const hasSpokenRef = useRef(false);
   const bargeStartRef = useRef(0);
-  const noiseFloorRef = useRef(0.012);
+  const noiseFloorRef = useRef(0.009);
   const smoothLevelRef = useRef(0);
   const rafRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -122,15 +169,23 @@ export function LiveVoiceOverlay({
     if (aliveRef.current) setPhase(next);
   }, []);
 
+  const revokeBlobUrl = useCallback(() => {
+    if (currentBlobUrlRef.current) {
+      URL.revokeObjectURL(currentBlobUrlRef.current);
+      currentBlobUrlRef.current = null;
+    }
+  }, []);
+
   const stopAudioPlayback = useCallback(() => {
-    const el = audioElRef.current;
+    const el = sharedAudioEl;
     if (el) {
       el.onended = null;
       el.onerror = null;
       el.pause();
       el.currentTime = 0;
     }
-  }, []);
+    revokeBlobUrl();
+  }, [revokeBlobUrl]);
 
   const cancelInflight = useCallback(() => {
     if (abortRef.current) {
@@ -181,7 +236,7 @@ export function LiveVoiceOverlay({
       if (!entry.submit || !aliveRef.current || entry.seq !== turnSeqRef.current) return;
       const recMime = rec.mimeType || "audio/webm";
       const blob = new Blob(entry.chunks, { type: recMime });
-      if (blob.size < 400) {
+      if (blob.size < 350) {
         if (aliveRef.current && !mutedRef.current && phaseRef.current === "listening") {
           hasSpokenRef.current = false;
           setHearingSpeech(false);
@@ -212,7 +267,6 @@ export function LiveVoiceOverlay({
         restartTimerRef.current = null;
       }
       bargeStartRef.current = 0;
-      setErrorMsg(null);
       setPhaseSync("listening");
       if (
         preserveActiveRecorder &&
@@ -221,7 +275,7 @@ export function LiveVoiceOverlay({
       ) {
         recorderEntryRef.current.seq = turnSeqRef.current;
         hasSpokenRef.current = true;
-        speechStartedAtRef.current = performance.now() - 260;
+        speechStartedAtRef.current = performance.now() - 240;
         lastVoiceAtRef.current = performance.now();
         setHearingSpeech(true);
       } else {
@@ -237,8 +291,11 @@ export function LiveVoiceOverlay({
 
   processTurnRef.current = async (blob: Blob, seq: number) => {
     setHearingSpeech(false);
+    setErrorMsg(null);
     thinkingEnteredAtRef.current = performance.now();
+    setThinkStep("transcribing");
     setPhaseSync("thinking");
+
     const controller = new AbortController();
     abortRef.current = controller;
 
@@ -264,7 +321,7 @@ export function LiveVoiceOverlay({
         error?: string;
       };
       if (!sttRes.ok) {
-        setErrorMsg(sttData.error || "Could not hear that clearly. Try speaking again.");
+        setErrorMsg(sttData.error || "Could not hear that clearly. Try again.");
         enterListening(false);
         return;
       }
@@ -275,6 +332,7 @@ export function LiveVoiceOverlay({
       }
 
       setUserCaption(transcript);
+      setThinkStep("replying");
 
       const discussRes = await fetch(discussUrlRef.current, {
         method: "POST",
@@ -313,6 +371,7 @@ export function LiveVoiceOverlay({
         return;
       }
 
+      setThinkStep("voicing");
       const ttsRes = await fetch("/api/ai/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -326,42 +385,30 @@ export function LiveVoiceOverlay({
         error?: string;
       };
       if (!ttsRes.ok || !ttsData.audioBase64) {
-        setErrorMsg(ttsData.error || "Voice playback failed — reply saved to chat.");
+        setErrorMsg(ttsData.error || "Audio failed — reply saved to chat.");
         enterListening(false);
         return;
       }
 
-      const el = audioElRef.current ?? new Audio();
-      audioElRef.current = el;
-      if (micCtxRef.current && !ttsRoutedRef.current) {
-        try {
-          if (micCtxRef.current.state === "suspended") {
-            await micCtxRef.current.resume();
-          }
-          const src = micCtxRef.current.createMediaElementSource(el);
-          const analyser = micCtxRef.current.createAnalyser();
-          analyser.fftSize = 512;
-          src.connect(analyser);
-          analyser.connect(micCtxRef.current.destination);
-          ttsAnalyserRef.current = analyser;
-          ttsBufRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
-          ttsRoutedRef.current = true;
-        } catch {
-          ttsAnalyserRef.current = null;
-        }
-      }
+      stopAudioPlayback();
+      const blobUrl = base64WavToBlobUrl(ttsData.audioBase64);
+      currentBlobUrlRef.current = blobUrl;
 
-      el.src = `data:audio/wav;base64,${ttsData.audioBase64}`;
+      const el = getSharedAudio();
+      el.muted = false;
+      el.src = blobUrl;
       el.onended = () => {
         if (seq !== turnSeqRef.current || !aliveRef.current) return;
+        revokeBlobUrl();
         restartTimerRef.current = setTimeout(() => {
           if (seq === turnSeqRef.current && aliveRef.current) {
             enterListening(false);
           }
-        }, 180);
+        }, 200);
       };
       el.onerror = () => {
         if (seq !== turnSeqRef.current || !aliveRef.current) return;
+        revokeBlobUrl();
         enterListening(false);
       };
 
@@ -369,7 +416,7 @@ export function LiveVoiceOverlay({
       setPhaseSync("speaking");
       await el.play().catch(() => {
         if (seq === turnSeqRef.current && aliveRef.current) {
-          setErrorMsg("Tap the bubble once to enable audio playback.");
+          setErrorMsg("Tap the orb to allow audio playback.");
           enterListening(false);
         }
       });
@@ -378,7 +425,7 @@ export function LiveVoiceOverlay({
         return;
       }
       if (seq !== turnSeqRef.current || !aliveRef.current) return;
-      setErrorMsg("Voice turn interrupted. Listening again…");
+      setErrorMsg("Connection blip. Listening again…");
       enterListening(false);
     }
   };
@@ -405,9 +452,6 @@ export function LiveVoiceOverlay({
     }
     micAnalyserRef.current = null;
     micBufRef.current = null;
-    ttsAnalyserRef.current = null;
-    ttsBufRef.current = null;
-    ttsRoutedRef.current = false;
   }, [cancelInflight, stopRecorder]);
 
   const startSession = useCallback(async () => {
@@ -422,7 +466,7 @@ export function LiveVoiceOverlay({
     setPhaseSync("connecting");
 
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      setErrorMsg("Microphone API unavailable. Open this site over HTTPS or localhost.");
+      setErrorMsg("Microphone unavailable. Open this site over HTTPS or localhost.");
       setPhaseSync("error");
       return;
     }
@@ -465,19 +509,19 @@ export function LiveVoiceOverlay({
 
         if (phaseRef.current === "connecting") {
           calibrationSamples.push(micRms);
-          if (now - calibrationStart >= 400) {
+          if (now - calibrationStart >= 350) {
             const avg =
               calibrationSamples.reduce((acc, v) => acc + v, 0) /
               Math.max(1, calibrationSamples.length);
-            noiseFloorRef.current = Math.min(0.05, Math.max(0.008, avg));
+            noiseFloorRef.current = Math.min(0.03, Math.max(0.005, avg));
             enterListening(false);
           }
           rafRef.current = requestAnimationFrame(loop);
           return;
         }
 
-        const speechThreshold = Math.min(0.14, Math.max(0.032, noiseFloorRef.current * 2.8));
-        const bargeThreshold = Math.min(0.18, Math.max(0.075, speechThreshold * 2.0));
+        const speechThreshold = Math.min(0.065, Math.max(0.016, noiseFloorRef.current * 2.5));
+        const bargeThreshold = Math.min(0.14, Math.max(0.055, speechThreshold * 2.2));
 
         if (!mutedRef.current) {
           if (phaseRef.current === "listening") {
@@ -494,15 +538,15 @@ export function LiveVoiceOverlay({
               const silenceMs = now - lastVoiceAtRef.current;
               const speechMs = lastVoiceAtRef.current - speechStartedAtRef.current;
               const totalMs = now - recorderStartedAtRef.current;
-              if ((silenceMs >= 1200 && speechMs >= 280) || totalMs >= 25_000) {
+              if ((silenceMs >= 1150 && speechMs >= 260) || totalMs >= 25_000) {
                 hasSpokenRef.current = false;
                 stopRecorder(true);
-              } else if (silenceMs >= 1200 && speechMs < 280) {
+              } else if (silenceMs >= 1150 && speechMs < 260) {
                 hasSpokenRef.current = false;
                 setHearingSpeech(false);
                 startRecorder();
               }
-            } else if (now - recorderStartedAtRef.current >= 14_000) {
+            } else if (micRms < speechThreshold && now - recorderStartedAtRef.current >= 12_000) {
               startRecorder();
             }
           } else if (phaseRef.current === "speaking" || phaseRef.current === "thinking") {
@@ -517,7 +561,7 @@ export function LiveVoiceOverlay({
               }
             } else {
               bargeStartRef.current = 0;
-              if (now - recorderStartedAtRef.current >= 7_000) {
+              if (micRms < bargeThreshold && now - recorderStartedAtRef.current >= 7_000) {
                 startRecorder();
               }
             }
@@ -526,27 +570,31 @@ export function LiveVoiceOverlay({
 
         let targetLevel = 0;
         if (phaseRef.current === "listening" && !mutedRef.current) {
-          targetLevel = Math.min(1, micRms * 5.2);
+          targetLevel = Math.min(1, micRms * 8.5);
         } else if (phaseRef.current === "speaking") {
-          const tAn = ttsAnalyserRef.current;
-          const tBuf = ttsBufRef.current;
-          if (tAn && tBuf) {
-            targetLevel = Math.min(1, computeRms(tAn, tBuf) * 4.5);
-          } else {
-            targetLevel = 0.25 + 0.18 * Math.sin(now / 150);
-          }
+          const wave = Math.abs(Math.sin(now / 140)) * 0.45 + Math.abs(Math.sin(now / 230)) * 0.28;
+          targetLevel = Math.min(1, 0.22 + wave);
         } else if (phaseRef.current === "thinking") {
-          targetLevel = 0.14 + 0.08 * Math.sin(now / 320);
+          targetLevel = 0.14 + 0.08 * Math.sin(now / 300);
         }
 
-        smoothLevelRef.current += (targetLevel - smoothLevelRef.current) * 0.24;
+        smoothLevelRef.current += (targetLevel - smoothLevelRef.current) * 0.28;
         const lv = smoothLevelRef.current;
+
         if (orbScaleRef.current) {
-          orbScaleRef.current.style.transform = `scale(${(1 + lv * 0.24).toFixed(3)})`;
+          orbScaleRef.current.style.transform = `scale(${(1 + lv * 0.22).toFixed(3)})`;
         }
         if (ringRef.current) {
-          ringRef.current.style.transform = `scale(${(1.06 + lv * 0.42).toFixed(3)})`;
-          ringRef.current.style.opacity = `${Math.min(0.65, 0.14 + lv * 0.55).toFixed(3)}`;
+          ringRef.current.style.transform = `scale(${(1.05 + lv * 0.36).toFixed(3)})`;
+          ringRef.current.style.opacity = `${Math.min(0.65, 0.14 + lv * 0.5).toFixed(3)}`;
+        }
+        const weights = [0.55, 0.85, 1, 0.82, 0.5];
+        for (let i = 0; i < barRefs.current.length; i += 1) {
+          const bar = barRefs.current[i];
+          if (!bar) continue;
+          const jitter = phaseRef.current === "speaking" ? Math.abs(Math.sin(now / (110 + i * 28))) * 0.35 : 0;
+          const h = Math.max(4, Math.round((lv * weights[i] + jitter) * 16));
+          bar.style.height = `${Math.min(18, h)}px`;
         }
 
         rafRef.current = requestAnimationFrame(loop);
@@ -581,11 +629,20 @@ export function LiveVoiceOverlay({
         setPhaseSync("muted");
       }
     } else if (phaseRef.current === "muted") {
+      unlockVoiceAudio();
       enterListening(false);
     }
   };
 
+  const handleSendNow = () => {
+    if (phaseRef.current === "listening" && hasSpokenRef.current) {
+      hasSpokenRef.current = false;
+      stopRecorder(true);
+    }
+  };
+
   const handleOrbTap = () => {
+    unlockVoiceAudio();
     if (micCtxRef.current?.state === "suspended") {
       void micCtxRef.current.resume().catch(() => undefined);
     }
@@ -596,6 +653,8 @@ export function LiveVoiceOverlay({
         setMuted(false);
       }
       enterListening(false);
+    } else if (phaseRef.current === "listening" && hasSpokenRef.current) {
+      handleSendNow();
     } else if (phaseRef.current === "muted") {
       handleToggleMute();
     } else if (phaseRef.current === "error") {
@@ -621,9 +680,13 @@ export function LiveVoiceOverlay({
         : phase === "error"
           ? "Voice paused"
           : phase === "thinking"
-            ? "Thinking… speak anytime to interrupt"
+            ? thinkStep === "transcribing"
+              ? "Transcribing…"
+              : thinkStep === "voicing"
+                ? "Preparing voice…"
+                : "Thinking…"
             : phase === "speaking"
-              ? "Speaking · talk anytime to interrupt"
+              ? "Speaking · talk to interrupt"
               : hearingSpeech
                 ? "Hearing you…"
                 : "Listening… just talk";
@@ -661,10 +724,7 @@ export function LiveVoiceOverlay({
           }`}
           style={{ opacity: 0.2 }}
         />
-        <div
-          ref={orbScaleRef}
-          className="flex h-28 w-28 items-center justify-center sm:h-32 sm:w-32"
-        >
+        <div ref={orbScaleRef} className="flex h-28 w-28 items-center justify-center sm:h-32 sm:w-32">
           <div
             className={`relative h-full w-full ${
               phase === "thinking"
@@ -691,15 +751,24 @@ export function LiveVoiceOverlay({
 
       <div className="flex min-w-0 max-w-sm flex-1 flex-col items-center gap-2.5 text-center sm:items-start sm:text-left">
         <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
-          <span
-            className={`h-2 w-2 rounded-full ${
-              phase === "listening" || phase === "speaking"
-                ? "bg-[var(--accent)]"
-                : phase === "thinking"
-                  ? "bg-[var(--warn)]"
-                  : "bg-[var(--text-soft)]"
-            }`}
-          />
+          <div className="flex h-5 items-center gap-0.5" aria-hidden="true">
+            {[0, 1, 2, 3, 4].map((idx) => (
+              <div
+                key={idx}
+                ref={(node) => {
+                  barRefs.current[idx] = node;
+                }}
+                className={`w-1 rounded-full ${
+                  phase === "muted" || phase === "error"
+                    ? "bg-[var(--border-strong)]"
+                    : phase === "thinking"
+                      ? "bg-[var(--warn)]"
+                      : "bg-[var(--accent)]"
+                }`}
+                style={{ height: "4px" }}
+              />
+            ))}
+          </div>
           <span className="text-xs font-semibold text-[var(--text)]">{statusLabel}</span>
           <select
             value={chatLang}
@@ -722,17 +791,17 @@ export function LiveVoiceOverlay({
             {displayCaption
               ? displayCaption.replace(/\$\$+|\$/g, "").slice(0, 180) +
                 (displayCaption.length > 180 ? "…" : "")
-              : `Talking live on ${problemLabel}. Just speak — interrupt anytime while Sarvam replies.`}
+              : `Talking live on ${problemLabel}. Speak naturally — interrupt anytime while Sarvam replies.`}
           </p>
         )}
 
-        <div className="flex items-center gap-2.5 pt-0.5">
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5 sm:justify-start">
           <button
             type="button"
             onClick={handleToggleMute}
             aria-label={muted ? "Unmute microphone" : "Mute microphone"}
             title={muted ? "Unmute mic" : "Mute mic"}
-            className={`inline-flex h-10 w-10 items-center justify-center rounded-full border transition ${
+            className={`inline-flex h-9 w-9 items-center justify-center rounded-full border transition ${
               muted
                 ? "border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]"
                 : "border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--text)] hover:border-[var(--accent)]"
@@ -741,20 +810,41 @@ export function LiveVoiceOverlay({
             {muted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
           </button>
 
+          {phase === "listening" && hearingSpeech && (
+            <button
+              type="button"
+              onClick={handleSendNow}
+              className="ed-btn-accent inline-flex h-9 items-center gap-1 rounded-full px-3 text-xs font-medium"
+            >
+              <ArrowUp className="h-3.5 w-3.5" />
+              Send
+            </button>
+          )}
+
+          {phase === "error" && (
+            <button
+              type="button"
+              onClick={() => {
+                unlockVoiceAudio();
+                void startSession();
+              }}
+              className="ed-btn-accent inline-flex h-9 items-center gap-1 rounded-full px-3 text-xs font-medium"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Retry
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleClose}
             aria-label="End live voice chat"
             title="End live voice chat"
-            className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[var(--danger)] px-3.5 text-xs font-medium text-white transition hover:opacity-90"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--danger)] px-3.5 text-xs font-medium text-white transition hover:opacity-90"
           >
             <PhoneOff className="h-3.5 w-3.5" />
             End
           </button>
-
-          <span className="hidden font-mono text-[10px] text-[var(--text-soft)] md:inline">
-            Duplex · Saaras + Bulbul
-          </span>
         </div>
       </div>
     </div>

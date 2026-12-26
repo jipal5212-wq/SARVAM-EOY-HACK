@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getSessionUser } from "@/lib/auth";
-import { readGuestId } from "@/lib/guest";
+import { attachGuestCookie, resolveGuestSession } from "@/lib/guest";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { chatLangToSarvamCode, sarvamTts } from "@/lib/sarvam";
 
@@ -12,12 +11,8 @@ const ttsSchema = z.object({
 });
 
 export async function POST(req: Request) {
-  const user = await getSessionUser(req);
-  const guestId = user ? null : await readGuestId(req);
-  const actorId = user?.id ?? (guestId ? `guest:${guestId}` : null);
-  if (!actorId) {
-    return NextResponse.json({ error: "Open Solo first to start a session." }, { status: 401 });
-  }
+  const { guestId, isNew } = await resolveGuestSession(req);
+  const actorId = `guest:${guestId}`;
 
   const rl = checkRateLimit(`ai-tts:${actorId}`, 30, 60000);
   if (!rl.ok) {
@@ -51,12 +46,14 @@ export async function POST(req: Request) {
       languageCode,
       parsed.data.speaker ?? "shubh"
     );
-    return NextResponse.json({
+    const res = NextResponse.json({
       audioBase64: result.audioBase64,
       format: "wav",
       mimeType: result.mimeType,
       requestId: result.requestId,
     });
+    if (isNew) attachGuestCookie(res, guestId);
+    return res;
   } catch (err) {
     const message = err instanceof Error ? err.message : "Text-to-speech failed.";
     return NextResponse.json({ error: message }, { status: 502 });
