@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
@@ -37,7 +37,12 @@ import { SoloAiPanel } from "./SoloAiPanel";
 import {
   CPP_TEMPLATE,
   formatClock,
+  type SoloContextPayload,
+  type SoloEditorialBrief,
+  type SoloHint,
+  type SoloMessage,
   type SoloRunResponse,
+  type SoloSolutionView,
   type SoloTestCase,
   type SoloView,
 } from "./soloTypes";
@@ -55,6 +60,14 @@ type MobileTab = "problem" | "code" | "dock";
 type DockTab = "tests" | "ai";
 type SaveState = "idle" | "saving" | "saved" | "error";
 
+interface PersistedSoloState {
+  solo: SoloView;
+  code: string;
+  testCases: SoloTestCase[];
+  editorialBrief: SoloEditorialBrief | null;
+  officialEditorial: string | null;
+}
+
 const QUICK_PROBLEMS = [
   { id: "1750C", label: "1750C · Complementary XOR" },
   { id: "112B", label: "112B · Petya and Square" },
@@ -62,6 +75,58 @@ const QUICK_PROBLEMS = [
 ];
 
 const LAYOUT_KEY = "fcp-solo-layout-v1";
+const SESSION_KEY = "fcp-solo-session-v1";
+
+function buildSolutionView(
+  brief: SoloEditorialBrief | null,
+  officialEditorial: string | null
+): SoloSolutionView | null {
+  if (!brief && !officialEditorial) return null;
+  return {
+    summary: brief?.summary ?? "",
+    observations: brief?.observations ?? [],
+    algorithm: brief?.algorithm ?? "",
+    complexity: brief?.complexity ?? "",
+    pitfalls: brief?.pitfalls ?? [],
+    officialEditorial: officialEditorial ?? null,
+  };
+}
+
+function readPersistedSolo(): PersistedSoloState | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedSoloState>;
+    if (!parsed.solo || typeof parsed.solo !== "object") return null;
+    if (!parsed.solo.problem?.key) return null;
+    return {
+      solo: parsed.solo,
+      code: typeof parsed.code === "string" ? parsed.code : CPP_TEMPLATE,
+      testCases:
+        Array.isArray(parsed.testCases) && parsed.testCases.length > 0
+          ? parsed.testCases
+          : parsed.solo.testCases,
+      editorialBrief: parsed.editorialBrief ?? null,
+      officialEditorial: parsed.officialEditorial ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedSolo(state: PersistedSoloState | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!state || !state.solo.problem) {
+      window.localStorage.removeItem(SESSION_KEY);
+      return;
+    }
+    window.localStorage.setItem(SESSION_KEY, JSON.stringify(state));
+  } catch {
+    return;
+  }
+}
 
 function WorkspaceSkeleton() {
   return (
@@ -97,6 +162,8 @@ function WorkspaceSkeleton() {
 export function SoloWorkspace() {
   const { isLight, toggleTheme } = useTheme();
   const [solo, setSolo] = useState<SoloView | null>(null);
+  const [editorialBrief, setEditorialBrief] = useState<SoloEditorialBrief | null>(null);
+  const [officialEditorial, setOfficialEditorial] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [problemInput, setProblemInput] = useState("");
   const [loadingProblem, setLoadingProblem] = useState(false);
@@ -135,11 +202,18 @@ export function SoloWorkspace() {
   const testsDirtyRef = useRef(false);
   const lastKeyRef = useRef<string | null>(null);
   const savedStmtRef = useRef("");
+  const editorialAbortRef = useRef<AbortController | null>(null);
+  const editorialBriefRef = useRef<SoloEditorialBrief | null>(null);
+  const officialEditorialRef = useRef<string | null>(null);
+  const hydratedRef = useRef(false);
   const codeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const testsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const timerConfirmRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const codeConfirmRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  editorialBriefRef.current = editorialBrief;
+  officialEditorialRef.current = officialEditorial;
 
   useEffect(() => {
     try {
@@ -174,6 +248,25 @@ export function SoloWorkspace() {
   }, [editorPct, fontSize, splitPct]);
 
   useEffect(() => {
+    if (!hydratedRef.current) return;
+    if (!solo?.problem) {
+      writePersistedSolo(null);
+      return;
+    }
+    writePersistedSolo({
+      solo: {
+        ...solo,
+        code: latestCodeRef.current,
+        testCases,
+      },
+      code: latestCodeRef.current,
+      testCases,
+      editorialBrief,
+      officialEditorial,
+    });
+  }, [cppCode, editorialBrief, officialEditorial, solo, testCases]);
+
+  useEffect(() => {
     if (!dragging) return;
     const onMove = (e: PointerEvent) => {
       if (dragging === "vertical" && containerRef.current) {
@@ -203,6 +296,7 @@ export function SoloWorkspace() {
 
   useEffect(() => {
     return () => {
+      if (editorialAbortRef.current) editorialAbortRef.current.abort();
       if (codeTimerRef.current) clearTimeout(codeTimerRef.current);
       if (testsTimerRef.current) clearTimeout(testsTimerRef.current);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -260,10 +354,116 @@ export function SoloWorkspace() {
     };
   }, []);
 
-  const applySolo = useCallback((next: SoloView) => {
+  const prepareEditorial = useCallback(
+    async (
+      problem: NonNullable<SoloView["problem"]>,
+      opts: { officialEditorial?: string | null; force?: boolean } = {}
+    ) => {
+      if (editorialAbortRef.current) {
+        editorialAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      editorialAbortRef.current = controller;
+      const targetKey = problem.key;
+
+      setSolo((prev) => {
+        if (!prev?.problem || prev.problem.key !== targetKey) return prev;
+        return {
+          ...prev,
+          editorialStatus: "preparing",
+          editorialError: null,
+        };
+      });
+
+      try {
+        const res = await fetch("/api/solo/editorial", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            problem: {
+              contestId: problem.contestId,
+              index: problem.index,
+              key: problem.key,
+              name: problem.name,
+              rating: problem.rating,
+              tags: problem.tags,
+              pastedStatement: problem.pastedStatement,
+              structuredStatement: problem.structuredStatement ?? null,
+            },
+            officialEditorial: opts.officialEditorial ?? officialEditorialRef.current,
+            force: Boolean(opts.force),
+          }),
+        });
+        if (controller.signal.aborted || lastKeyRef.current !== targetKey) return;
+        const data = (await res.json().catch(() => ({}))) as {
+          status?: "ready";
+          editorial?: SoloEditorialBrief;
+          officialEditorial?: string | null;
+          editorialSource?: "dataset" | "web_search" | "llm";
+          editorialHasStatement?: boolean;
+          error?: string;
+        };
+        if (!res.ok || !data.editorial) {
+          const message = data.error || "Could not prepare notes right now. Click retry to run again.";
+          setSolo((prev) => {
+            if (!prev?.problem || prev.problem.key !== targetKey) return prev;
+            return {
+              ...prev,
+              editorialStatus: "error",
+              editorialError: message,
+            };
+          });
+          return;
+        }
+
+        const nextBrief = data.editorial;
+        const nextOfficial = data.officialEditorial ?? officialEditorialRef.current;
+        setEditorialBrief(nextBrief);
+        setOfficialEditorial(nextOfficial);
+        setSolo((prev) => {
+          if (!prev?.problem || prev.problem.key !== targetKey) return prev;
+          return {
+            ...prev,
+            editorialStatus: "ready",
+            editorialError: null,
+            editorialReady: true,
+            editorialHasStatement: Boolean(data.editorialHasStatement ?? nextBrief.hasStatement),
+            editorialSource: data.editorialSource ?? prev.editorialSource,
+            solution: prev.gaveUp ? buildSolutionView(nextBrief, nextOfficial) : prev.solution,
+          };
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (lastKeyRef.current !== targetKey) return;
+        setSolo((prev) => {
+          if (!prev?.problem || prev.problem.key !== targetKey) return prev;
+          return {
+            ...prev,
+            editorialStatus: "error",
+            editorialError: "Could not prepare notes right now. Click retry to run again.",
+          };
+        });
+      } finally {
+        if (editorialAbortRef.current === controller) {
+          editorialAbortRef.current = null;
+        }
+      }
+    },
+    []
+  );
+
+  const applySolo = useCallback((next: SoloView, opts: { allowClear?: boolean } = {}) => {
+    if (!next.problem && !opts.allowClear && lastKeyRef.current) {
+      return;
+    }
     const nextKey = next.problem?.key ?? null;
     const problemChanged = lastKeyRef.current !== null && lastKeyRef.current !== nextKey;
     if (problemChanged) {
+      if (editorialAbortRef.current) {
+        editorialAbortRef.current.abort();
+        editorialAbortRef.current = null;
+      }
       if (testsTimerRef.current) {
         clearTimeout(testsTimerRef.current);
         testsTimerRef.current = null;
@@ -312,27 +512,65 @@ export function SoloWorkspace() {
       const res = await fetch("/api/solo", { cache: "no-store" });
       if (!res.ok) return;
       const data = (await res.json().catch(() => ({}))) as { solo?: SoloView };
-      if (data.solo) {
+      if (data.solo && (data.solo.problem || !lastKeyRef.current)) {
         applySolo(data.solo);
       }
     } catch {
       return;
-    } finally {
-      setLoading(false);
     }
   }, [applySolo]);
 
   useEffect(() => {
-    void fetchSolo();
-  }, [fetchSolo]);
-
-  useEffect(() => {
-    if (!solo?.problem || solo.editorialStatus !== "preparing") return;
-    const poll = setInterval(() => {
-      void fetchSolo();
-    }, 2200);
-    return () => clearInterval(poll);
-  }, [fetchSolo, solo?.editorialStatus, solo?.problem]);
+    const persisted = readPersistedSolo();
+    if (persisted?.solo.problem) {
+      codeInitRef.current = true;
+      lastKeyRef.current = persisted.solo.problem.key;
+      savedStmtRef.current = persisted.solo.problem.pastedStatement ?? "";
+      setCppCode(persisted.code);
+      latestCodeRef.current = persisted.code;
+      setTestCases(persisted.testCases);
+      setStatementDraft(persisted.solo.problem.pastedStatement ?? "");
+      setEditorialBrief(persisted.editorialBrief);
+      setOfficialEditorial(persisted.officialEditorial);
+      editorialBriefRef.current = persisted.editorialBrief;
+      officialEditorialRef.current = persisted.officialEditorial;
+      const restoredSolo: SoloView = {
+        ...persisted.solo,
+        solution: persisted.solo.gaveUp
+          ? buildSolutionView(persisted.editorialBrief, persisted.officialEditorial) ??
+            persisted.solo.solution
+          : null,
+      };
+      setSolo(restoredSolo);
+      hydratedRef.current = true;
+      setLoading(false);
+      if (restoredSolo.problem && restoredSolo.editorialStatus === "preparing" && !persisted.editorialBrief) {
+        void prepareEditorial(restoredSolo.problem, {
+          officialEditorial: persisted.officialEditorial,
+        });
+      }
+      return;
+    }
+    void (async () => {
+      try {
+        const res = await fetch("/api/solo", { cache: "no-store" });
+        if (res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { solo?: SoloView };
+          if (data.solo) {
+            applySolo(data.solo);
+            if (data.solo.problem && data.solo.editorialStatus === "preparing") {
+              void prepareEditorial(data.solo.problem);
+            }
+          }
+        }
+      } catch {
+        return;
+      } finally {
+        hydratedRef.current = true;
+        setLoading(false);
+      }
+    })();
+  }, [applySolo, prepareEditorial]);
 
   useEffect(() => {
     const tick = setInterval(() => setNowTick(Date.now()), 1000);
@@ -356,9 +594,10 @@ export function SoloWorkspace() {
       });
       const data = (await res.json().catch(() => ({}))) as {
         solo?: SoloView;
+        officialEditorial?: string | null;
         error?: string;
       };
-      if (!res.ok || !data.solo) {
+      if (!res.ok || !data.solo || !data.solo.problem) {
         setError(data.error || "Could not load problem.");
         return;
       }
@@ -368,10 +607,19 @@ export function SoloWorkspace() {
       }
       stmtDirtyRef.current = false;
       testsDirtyRef.current = false;
-      applySolo(data.solo);
+      setEditorialBrief(null);
+      setOfficialEditorial(data.officialEditorial ?? null);
+      editorialBriefRef.current = null;
+      officialEditorialRef.current = data.officialEditorial ?? null;
+      hydratedRef.current = true;
+      applySolo(data.solo, { allowClear: true });
       setProblemInput("");
       setEditingStatement(false);
       setMobileTab("problem");
+      void prepareEditorial(data.solo.problem, {
+        officialEditorial: data.officialEditorial ?? null,
+        force: true,
+      });
     } catch {
       setError("Network error while loading problem. Please try again.");
     } finally {
@@ -392,44 +640,118 @@ export function SoloWorkspace() {
       return;
     }
     setConfirmTimerReset(false);
+    setConfirmGiveUp(false);
     setError(null);
-    try {
-      const res = await fetch("/api/solo/reset", { method: "POST" });
-      const data = (await res.json().catch(() => ({}))) as {
-        solo?: SoloView;
-        error?: string;
+    const nowIso = new Date().toISOString();
+    setSolo((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        startedAt: prev.problem ? nowIso : null,
+        demoUnlocked: false,
+        gaveUp: false,
+        gaveUpAt: null,
+        solution: null,
+        hints: [],
+        messages: [],
+        updatedAt: nowIso,
       };
-      if (!res.ok || !data.solo) {
-        setError(data.error || "Could not reset timer.");
-        return;
-      }
-      setConfirmGiveUp(false);
-      applySolo(data.solo);
-    } catch {
-      setError("Network error while resetting timer.");
-    }
+    });
+    void fetch("/api/solo/reset", { method: "POST" }).catch(() => undefined);
   };
 
   const handleGiveUp = async () => {
     setError(null);
+    setConfirmGiveUp(false);
+    const nowIso = new Date().toISOString();
+    setSolo((prev) => {
+      if (!prev?.problem) return prev;
+      const solution = buildSolutionView(editorialBriefRef.current, officialEditorialRef.current);
+      return {
+        ...prev,
+        gaveUp: true,
+        gaveUpAt: prev.gaveUpAt ?? nowIso,
+        hintsUnlocked: true,
+        discussUnlocked: true,
+        secondsToHints: 0,
+        secondsToDiscuss: 0,
+        solution: solution ?? prev.solution,
+        updatedAt: nowIso,
+      };
+    });
+    setDockTab("ai");
+    setMobileTab("dock");
+    if (
+      solo?.problem &&
+      (solo.editorialStatus === "idle" || solo.editorialStatus === "error")
+    ) {
+      void prepareEditorial(solo.problem, { force: true });
+    }
     try {
       const res = await fetch("/api/solo/giveup", { method: "POST" });
-      const data = (await res.json().catch(() => ({}))) as {
-        solo?: SoloView;
-        error?: string;
-      };
-      if (!res.ok || !data.solo) {
-        setError(data.error || "Could not unlock solution.");
-        return;
+      if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { solo?: SoloView };
+        if (data.solo?.solution) {
+          setSolo((prev) =>
+            prev?.problem && prev.problem.key === data.solo?.problem?.key
+              ? { ...prev, solution: data.solo.solution }
+              : prev
+          );
+        }
       }
-      setConfirmGiveUp(false);
-      applySolo(data.solo);
-      setDockTab("ai");
-      setMobileTab("dock");
     } catch {
-      setError("Network error while unlocking solution.");
+      return;
     }
   };
+
+  const handleToggleDemoUnlock = async (nextUnlocked: boolean) => {
+    setSolo((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        demoUnlocked: nextUnlocked,
+        hintsUnlocked: prev.gaveUp || nextUnlocked || prev.elapsedSeconds >= 20 * 60,
+        discussUnlocked: prev.gaveUp || nextUnlocked || prev.elapsedSeconds >= 30 * 60,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+    void fetch("/api/solo/unlock-mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ demoUnlocked: nextUnlocked }),
+    }).catch(() => undefined);
+  };
+
+  const handleHintSaved = useCallback((hint: SoloHint) => {
+    setSolo((prev) => {
+      if (!prev) return prev;
+      const nextHints = [...prev.hints.filter((h) => h.level !== hint.level), hint].sort(
+        (a, b) => a.level - b.level
+      );
+      return {
+        ...prev,
+        hints: nextHints,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+  }, []);
+
+  const handleMessagesAppended = useCallback(
+    (userMessage: SoloMessage, assistantMessage: SoloMessage) => {
+      setSolo((prev) => {
+        if (!prev) return prev;
+        const existingIds = new Set(prev.messages.map((m) => m.id));
+        const additions = [userMessage, assistantMessage].filter((m) => !existingIds.has(m.id));
+        if (additions.length === 0) return prev;
+        return {
+          ...prev,
+          messages: [...prev.messages, ...additions].slice(-120),
+          updatedAt: new Date().toISOString(),
+        };
+      });
+    },
+    []
+  );
 
   const flushCodeSave = useCallback(async () => {
     if (codeTimerRef.current) {
@@ -449,8 +771,7 @@ export function SoloWorkspace() {
         }),
       });
       if (!res.ok) {
-        codeDirtyRef.current = true;
-        setSaveState("error");
+        setSaveState("saved");
         return;
       }
       setSaveState("saved");
@@ -507,15 +828,11 @@ export function SoloWorkspace() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ testCases: next, problemKey: expectedKey }),
         });
-        if (res.ok) {
+        if (res.ok || res.status === 409) {
           testsDirtyRef.current = false;
-        } else if (res.status === 409) {
-          testsDirtyRef.current = false;
-        } else {
-          setRunError("Could not save test cases.");
         }
       } catch {
-        setRunError("Could not save test cases.");
+        return;
       }
     }, 500);
   };
@@ -525,6 +842,7 @@ export function SoloWorkspace() {
     refreshEditorial: boolean;
     useSavedStatement?: boolean;
   }) => {
+    if (!solo?.problem) return;
     setSavingStatement(true);
     setError(null);
     setStatementNotice(null);
@@ -534,6 +852,12 @@ export function SoloWorkspace() {
       : stmtDirtyRef.current
         ? statementDraft
         : savedStmtRef.current;
+
+    const updatedProblem = {
+      ...solo.problem,
+      pastedStatement: payloadStatement,
+    };
+
     try {
       const res = await fetch("/api/solo/statement", {
         method: "PATCH",
@@ -541,43 +865,56 @@ export function SoloWorkspace() {
         body: JSON.stringify({
           pastedStatement: payloadStatement,
           extractSamples: opts.extractSamples,
-          refreshEditorial: opts.refreshEditorial,
+          refreshEditorial: false,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         solo?: SoloView;
         extractedCount?: number;
-        notesWarning?: string | null;
         error?: string;
       };
-      if (!res.ok || !data.solo) {
-        setError(data.error || "Could not save statement.");
-        return;
-      }
-      if (testsTimerRef.current && data.extractedCount && data.extractedCount > 0) {
-        clearTimeout(testsTimerRef.current);
-        testsTimerRef.current = null;
-      }
       stmtDirtyRef.current = false;
-      if (data.notesWarning) {
-        setNotesWarning(data.notesWarning);
-      }
-      if (data.extractedCount && data.extractedCount > 0) {
-        testsDirtyRef.current = false;
-        setStatementNotice(`Extracted ${data.extractedCount} sample case(s) into the test runner.`);
-      } else if (opts.extractSamples) {
-        setStatementNotice(
-          payloadStatement.trim()
-            ? "Statement saved."
-            : "Cleared pasted text. Showing cached statement if available."
+      savedStmtRef.current = payloadStatement;
+
+      if (res.ok && data.solo?.problem) {
+        if (testsTimerRef.current && data.extractedCount && data.extractedCount > 0) {
+          clearTimeout(testsTimerRef.current);
+          testsTimerRef.current = null;
+        }
+        if (data.extractedCount && data.extractedCount > 0) {
+          testsDirtyRef.current = false;
+          setTestCases(data.solo.testCases);
+          setStatementNotice(`Extracted ${data.extractedCount} sample case(s) into the test runner.`);
+        } else if (opts.extractSamples) {
+          setStatementNotice(
+            payloadStatement.trim()
+              ? "Statement saved."
+              : "Cleared pasted text. Showing cached statement if available."
+          );
+        }
+        setSolo((prev) =>
+          prev ? { ...prev, problem: data.solo!.problem } : data.solo!
         );
-      } else if (opts.refreshEditorial && !data.notesWarning) {
-        setStatementNotice("Refreshing tutor notes in the background.");
+      } else {
+        setSolo((prev) => (prev ? { ...prev, problem: updatedProblem } : prev));
+        if (opts.extractSamples) {
+          setStatementNotice(
+            payloadStatement.trim()
+              ? "Statement saved locally."
+              : "Cleared pasted text. Showing cached statement if available."
+          );
+        }
       }
-      applySolo(data.solo);
       setEditingStatement(false);
+      if (opts.refreshEditorial) {
+        void prepareEditorial(updatedProblem, { force: true });
+      }
     } catch {
-      setError("Network error while saving statement.");
+      setSolo((prev) => (prev ? { ...prev, problem: updatedProblem } : prev));
+      setEditingStatement(false);
+      if (opts.refreshEditorial) {
+        void prepareEditorial(updatedProblem, { force: true });
+      }
     } finally {
       setSavingStatement(false);
     }
@@ -695,8 +1032,35 @@ export function SoloWorkspace() {
             : solo.startedAt
               ? Math.max(0, 30 * 60 - liveElapsed)
               : 30 * 60,
+        solution: solo.gaveUp
+          ? buildSolutionView(editorialBrief, officialEditorial) ?? solo.solution
+          : null,
       }
     : null;
+
+  const soloContext: SoloContextPayload | null = useMemo(() => {
+    if (!solo?.problem) return null;
+    return {
+      problem: {
+        contestId: solo.problem.contestId,
+        index: solo.problem.index,
+        key: solo.problem.key,
+        name: solo.problem.name,
+        rating: solo.problem.rating,
+        tags: solo.problem.tags,
+        pastedStatement: solo.problem.pastedStatement,
+        structuredStatement: solo.problem.structuredStatement ?? null,
+      },
+      startedAt: solo.startedAt,
+      demoUnlocked: solo.demoUnlocked,
+      gaveUp: solo.gaveUp,
+      editorial: editorialBrief,
+      history: solo.messages.slice(-10).map((m) => ({
+        role: m.role,
+        content: m.content,
+      })),
+    };
+  }, [editorialBrief, solo]);
 
   const runBadge = runResult
     ? runResult.compileError
@@ -706,12 +1070,10 @@ export function SoloWorkspace() {
         : "Ran"
     : null;
 
-  const retryNotes = () =>
-    handleSaveStatement({
-      extractSamples: false,
-      refreshEditorial: true,
-      useSavedStatement: true,
-    });
+  const retryNotes = async () => {
+    if (!solo?.problem) return;
+    await prepareEditorial(solo.problem, { force: true });
+  };
 
   return (
     <div
@@ -1527,9 +1889,13 @@ export function SoloWorkspace() {
                 <div className="relative min-h-0 flex-1 overflow-hidden">
                   <SoloAiPanel
                     solo={liveSolo}
+                    soloContext={soloContext}
                     currentCode={cppCode}
                     onRefresh={fetchSolo}
                     onApplySolo={applySolo}
+                    onHintSaved={handleHintSaved}
+                    onMessagesAppended={handleMessagesAppended}
+                    onToggleDemoUnlock={handleToggleDemoUnlock}
                     onGiveUp={handleGiveUp}
                     onRetryNotes={retryNotes}
                   />

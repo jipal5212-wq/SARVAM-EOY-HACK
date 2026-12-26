@@ -27,13 +27,23 @@ import {
 } from "@/components/Voice/LiveVoiceOverlay";
 import type { ChatLang } from "@/lib/types";
 import { CfRichBlock } from "./CfRichText";
-import { formatClock, type SoloHint, type SoloMessage, type SoloView } from "./soloTypes";
+import {
+  formatClock,
+  type SoloContextPayload,
+  type SoloHint,
+  type SoloMessage,
+  type SoloView,
+} from "./soloTypes";
 
 interface SoloAiPanelProps {
   solo: SoloView;
+  soloContext?: SoloContextPayload | null;
   currentCode: string;
   onRefresh: () => Promise<void>;
   onApplySolo: (next: SoloView) => void;
+  onHintSaved?: (hint: SoloHint) => void;
+  onMessagesAppended?: (userMessage: SoloMessage, assistantMessage: SoloMessage) => void;
+  onToggleDemoUnlock?: (nextUnlocked: boolean) => Promise<void>;
   onGiveUp: () => Promise<void>;
   onRetryNotes: () => Promise<void>;
 }
@@ -48,9 +58,13 @@ const LANG_KEY = "fcp-chat-lang";
 
 export function SoloAiPanel({
   solo,
+  soloContext,
   currentCode,
   onRefresh,
   onApplySolo,
+  onHintSaved,
+  onMessagesAppended,
+  onToggleDemoUnlock,
   onGiveUp,
   onRetryNotes,
 }: SoloAiPanelProps) {
@@ -159,6 +173,10 @@ export function SoloAiPanel({
   const toggleDemoUnlock = async (nextUnlocked: boolean) => {
     setTogglingDemo(true);
     try {
+      if (onToggleDemoUnlock) {
+        await onToggleDemoUnlock(nextUnlocked);
+        return;
+      }
       const res = await fetch("/api/solo/unlock-mode", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -189,6 +207,7 @@ export function SoloAiPanel({
           chatLang,
           currentCode,
           problemKey: solo.problem?.key,
+          soloContext: soloContext ?? undefined,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { hint?: SoloHint; error?: string };
@@ -197,7 +216,11 @@ export function SoloAiPanel({
         return;
       }
       setLocalHints((prev) => [...prev.filter((h) => h.level !== level), data.hint!]);
-      await onRefresh();
+      if (onHintSaved) {
+        onHintSaved(data.hint);
+      } else {
+        await onRefresh();
+      }
     } catch {
       setHintError("Network error while fetching hint.");
     } finally {
@@ -276,9 +299,11 @@ export function SoloAiPanel({
           currentCode,
           problemKey: solo.problem?.key,
           isVoice: false,
+          soloContext: soloContext ?? undefined,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
+        userMessage?: SoloMessage;
         assistantMessage?: SoloMessage;
         error?: string;
       };
@@ -287,7 +312,11 @@ export function SoloAiPanel({
         return;
       }
       setDraft("");
-      await onRefresh();
+      if (onMessagesAppended && data.userMessage && data.assistantMessage) {
+        onMessagesAppended(data.userMessage, data.assistantMessage);
+      } else {
+        await onRefresh();
+      }
       if (autoSpeak && data.assistantMessage) {
         void speakText(data.assistantMessage.id, data.assistantMessage.content);
       }
@@ -688,7 +717,14 @@ export function SoloAiPanel({
           problemKey={solo.problem?.key}
           chatLang={chatLang}
           currentCode={currentCode}
-          onTurnComplete={onRefresh}
+          extraDiscussBody={soloContext ? { soloContext } : undefined}
+          onTurnComplete={(turn) => {
+            if (onMessagesAppended && turn?.userMessage && turn?.assistantMessage) {
+              onMessagesAppended(turn.userMessage, turn.assistantMessage);
+              return;
+            }
+            return onRefresh();
+          }}
         />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">

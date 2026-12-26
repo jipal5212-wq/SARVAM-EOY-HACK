@@ -1,11 +1,10 @@
-import { after, NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { fetchCfStatementFromDataset } from "@/lib/cf-dataset";
 import { buildProblemUrl, lookupProblemById } from "@/lib/codeforces";
 import { attachGuestCookie, getClientIp, resolveGuestSession } from "@/lib/guest";
 import { checkDualRateLimit } from "@/lib/rate-limit";
 import { setSoloProblem, toSoloView } from "@/lib/solo";
-import { runSoloEditorialAgent } from "@/lib/solo-editorial";
 import { parseProblemInput } from "@/lib/spaces";
 
 export const maxDuration = 60;
@@ -84,8 +83,13 @@ export async function POST(req: NextRequest) {
   }
 
   const session = await setSoloProblem(guestId, problem, dataset);
-  after(() => runSoloEditorialAgent(guestId, true));
-  const res = NextResponse.json({ solo: toSoloView(session) });
+  const res = NextResponse.json(
+    {
+      solo: toSoloView(session),
+      officialEditorial: dataset?.officialEditorial ?? null,
+    },
+    { headers: { "Cache-Control": "no-store" } }
+  );
   if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

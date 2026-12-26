@@ -61,6 +61,39 @@ export interface SoloSolutionView {
   officialEditorial: string | null;
 }
 
+export interface SoloEditorialBrief {
+  summary: string;
+  observations: string[];
+  algorithm: string;
+  complexity: string;
+  pitfalls: string[];
+  hintPlan: {
+    level1: string;
+    level2: string;
+    level3: string;
+  };
+  generatedAt: string;
+  hasStatement: boolean;
+}
+
+export interface SoloContextPayload {
+  problem: {
+    contestId: number;
+    index: string;
+    key: string;
+    name: string;
+    rating: number;
+    tags: string[];
+    pastedStatement: string;
+    structuredStatement?: StructuredCfStatement | null;
+  };
+  startedAt: string | null;
+  demoUnlocked: boolean;
+  gaveUp: boolean;
+  editorial: SoloEditorialBrief | null;
+  history: Array<{ role: "user" | "assistant"; content: string }>;
+}
+
 export interface SoloView {
   problem: SoloProblemView | null;
   startedAt: string | null;

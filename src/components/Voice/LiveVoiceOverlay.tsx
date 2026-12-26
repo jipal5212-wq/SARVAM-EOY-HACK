@@ -7,6 +7,25 @@ import type { ChatLang } from "@/lib/types";
 type VoicePhase = "connecting" | "listening" | "thinking" | "speaking" | "muted" | "error";
 type ThinkStep = "transcribing" | "replying" | "voicing";
 
+interface VoiceTurnPayload {
+  userMessage?: {
+    id: string;
+    role: "user" | "assistant";
+    lang: ChatLang;
+    source: "text" | "voice";
+    content: string;
+    createdAt: string;
+  };
+  assistantMessage?: {
+    id: string;
+    role: "user" | "assistant";
+    lang: ChatLang;
+    source: "text" | "voice";
+    content: string;
+    createdAt: string;
+  };
+}
+
 interface LiveVoiceOverlayProps {
   open: boolean;
   onClose: () => void;
@@ -16,7 +35,7 @@ interface LiveVoiceOverlayProps {
   chatLang: ChatLang;
   currentCode: string;
   extraDiscussBody?: Record<string, unknown>;
-  onTurnComplete?: () => Promise<void>;
+  onTurnComplete?: (turn?: VoiceTurnPayload) => Promise<void> | void;
 }
 
 const SILENT_WAV_DATA_URL =
@@ -372,8 +391,7 @@ export function LiveVoiceOverlay({
       });
       if (seq !== turnSeqRef.current || !aliveRef.current) return;
 
-      const discussData = (await discussRes.json().catch(() => ({}))) as {
-        assistantMessage?: { content?: string };
+      const discussData = (await discussRes.json().catch(() => ({}))) as VoiceTurnPayload & {
         error?: string;
       };
       if (discussRes.status === 429 || discussRes.status === 403) {
@@ -390,7 +408,7 @@ export function LiveVoiceOverlay({
       const replyText = discussData.assistantMessage.content;
       setAiCaption(replyText);
       if (onTurnCompleteRef.current) {
-        void onTurnCompleteRef.current();
+        void onTurnCompleteRef.current(discussData);
       }
 
       const speakable = toSpeakableText(replyText);
