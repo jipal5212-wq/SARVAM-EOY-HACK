@@ -1112,9 +1112,9 @@ export function SoloWorkspace() {
       reviewAbortRef.current = controller;
       setReviewLoading(true);
       try {
-        let lang: "hinglish" | "hindi" | "english" = "hinglish";
+        let lang: "hinglish" | "hindi" | "english" = "english";
         try {
-          const savedLang = window.localStorage.getItem("fcp-chat-lang");
+          const savedLang = window.localStorage.getItem("fcp-chat-lang-v2");
           if (savedLang === "hindi" || savedLang === "english" || savedLang === "hinglish") {
             lang = savedLang;
           }
@@ -1180,9 +1180,9 @@ export function SoloWorkspace() {
     setError(null);
     setStatementNotice(null);
     try {
-      let lang = "hinglish";
+      let lang = "english";
       try {
-        lang = window.localStorage.getItem("fcp-chat-lang") || "hinglish";
+        lang = window.localStorage.getItem("fcp-chat-lang-v2") || "english";
       } catch {
         void 0;
       }
@@ -1227,9 +1227,9 @@ export function SoloWorkspace() {
     setVisionScanning(true);
     setError(null);
     try {
-      let lang = "hinglish";
+      let lang = "english";
       try {
-        lang = window.localStorage.getItem("fcp-chat-lang") || "hinglish";
+        lang = window.localStorage.getItem("fcp-chat-lang-v2") || "english";
       } catch {
         void 0;
       }

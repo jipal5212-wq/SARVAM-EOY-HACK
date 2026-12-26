@@ -69,7 +69,7 @@ const HINT_META: Array<{ level: 1 | 2 | 3; title: string; subtitle: string }> = 
   { level: 3, title: "Hint 3 · Outline", subtitle: "Approach & complexity, no code" },
 ];
 
-const LANG_KEY = "fcp-chat-lang";
+const LANG_KEY = "fcp-chat-lang-v2";
 
 export function SoloAiPanel({
   solo,
@@ -94,7 +94,7 @@ export function SoloAiPanel({
 }: SoloAiPanelProps) {
   const [tab, setTab] = useState<"hints" | "discuss" | "solution">("hints");
   const [givingUp, setGivingUp] = useState(false);
-  const [chatLang, setChatLang] = useState<ChatLang>("hinglish");
+  const [chatLang, setChatLang] = useState<ChatLang>("english");
   const [hintLoading, setHintLoading] = useState<number | null>(null);
   const [hintError, setHintError] = useState<string | null>(null);
   const [localHints, setLocalHints] = useState<SoloHint[]>([]);
@@ -518,9 +518,9 @@ export function SoloAiPanel({
           >
             {(
               [
+                ["english", "EN"],
                 ["hinglish", "Hin+En"],
                 ["hindi", "HI"],
-                ["english", "EN"],
               ] as Array<[ChatLang, string]>
             ).map(([code, label]) => (
               <button
@@ -836,6 +836,7 @@ export function SoloAiPanel({
           currentCode={currentCode}
           liveReview={watchEnabled ? liveReview : null}
           extraDiscussBody={soloContext ? { soloContext } : undefined}
+          onTurnStart={watchEnabled && onRunReviewNow ? onRunReviewNow : undefined}
           onTurnComplete={(turn) => {
             if (onMessagesAppended && turn?.userMessage && turn?.assistantMessage) {
               onMessagesAppended(turn.userMessage, turn.assistantMessage);

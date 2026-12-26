@@ -37,12 +37,12 @@ const HINT_LABELS: Array<{ level: 1 | 2 | 3; title: string; subtitle: string }> 
   { level: 3, title: "Hint 3 · Outline", subtitle: "Approach & complexity, no code" },
 ];
 
-const LANG_KEY = "fcp-chat-lang";
+const LANG_KEY = "fcp-chat-lang-v2";
 
 export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHelpDrawerProps) {
   const [tab, setTab] = useState<"hints" | "discuss">("hints");
   const [discussMode, setDiscussMode] = useState<"ai" | "peer">("ai");
-  const [chatLang, setChatLang] = useState<ChatLang>("hinglish");
+  const [chatLang, setChatLang] = useState<ChatLang>("english");
   const [hintLoading, setHintLoading] = useState<number | null>(null);
   const [hintError, setHintError] = useState<string | null>(null);
   const [localHints, setLocalHints] = useState<SpaceHint[]>([]);

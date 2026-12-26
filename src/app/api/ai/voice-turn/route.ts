@@ -38,7 +38,7 @@ const schema = z.object({
   mode: z.enum(["solo", "space"]).default("solo"),
   spaceCode: z.string().max(12).optional(),
   content: z.string().trim().min(1).max(3000),
-  chatLang: z.enum(["hinglish", "hindi", "english"]).default("hinglish"),
+  chatLang: z.enum(["hinglish", "hindi", "english"]).default("english"),
   currentCode: z.string().max(60000).optional(),
   problemKey: z.string().max(20).optional(),
   soloContext: soloContextSchema.optional(),

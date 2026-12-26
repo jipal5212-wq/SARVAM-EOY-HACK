@@ -48,6 +48,7 @@ interface LiveVoiceOverlayProps {
   currentCode: string;
   liveReview?: LiveReviewPill | null;
   extraDiscussBody?: Record<string, unknown>;
+  onTurnStart?: () => void;
   onTurnComplete?: (turn?: VoiceTurnPayload) => Promise<void> | void;
 }
 
@@ -198,6 +199,7 @@ export function LiveVoiceOverlay({
   currentCode,
   liveReview,
   extraDiscussBody,
+  onTurnStart,
   onTurnComplete,
 }: LiveVoiceOverlayProps) {
   const [phase, setPhase] = useState<VoicePhase>("connecting");
@@ -252,6 +254,7 @@ export function LiveVoiceOverlay({
   const chatLangRef = useRef(chatLang);
   const currentCodeRef = useRef(currentCode);
   const extraBodyRef = useRef(extraDiscussBody);
+  const onTurnStartRef = useRef(onTurnStart);
   const onTurnCompleteRef = useRef(onTurnComplete);
   const discussUrlRef = useRef(discussUrl);
   const spaceCodeRef = useRef(spaceCode);
@@ -260,6 +263,7 @@ export function LiveVoiceOverlay({
   chatLangRef.current = chatLang;
   currentCodeRef.current = currentCode;
   extraBodyRef.current = extraDiscussBody;
+  onTurnStartRef.current = onTurnStart;
   onTurnCompleteRef.current = onTurnComplete;
   discussUrlRef.current = discussUrl;
   spaceCodeRef.current = spaceCode;
@@ -539,6 +543,9 @@ export function LiveVoiceOverlay({
       setUserCaption(transcript);
       setAiCaption("");
       setThinkStep("replying");
+      if (onTurnStartRef.current) {
+        onTurnStartRef.current();
+      }
 
       const extra = extraBodyRef.current ?? {};
       const voiceBody: Record<string, unknown> = {

@@ -21,7 +21,7 @@ import {
 
 const schema = z.object({
   level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
-  chatLang: z.enum(["hinglish", "hindi", "english"]).default("hinglish"),
+  chatLang: z.enum(["hinglish", "hindi", "english"]).default("english"),
   currentCode: z.string().max(60000).optional(),
   problemKey: z.string().max(20).optional(),
   soloContext: soloContextSchema.optional(),

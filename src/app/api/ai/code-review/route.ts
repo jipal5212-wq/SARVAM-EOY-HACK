@@ -16,7 +16,7 @@ const schema = z.object({
   visionNotes: z.string().max(3000).optional(),
   editorial: soloEditorialBriefSchema.nullable().optional(),
   allowLogicHints: z.boolean().default(false),
-  chatLang: z.enum(["hinglish", "hindi", "english"]).default("hinglish"),
+  chatLang: z.enum(["hinglish", "hindi", "english"]).default("english"),
 });
 
 export interface LiveCodeReviewResult {
@@ -28,9 +28,9 @@ export interface LiveCodeReviewResult {
 
 function numberedCode(code: string): string {
   return code
-    .slice(0, 6000)
+    .slice(0, 24000)
     .split(/\r?\n/)
-    .slice(0, 180)
+    .slice(0, 600)
     .map((line, idx) => `${idx + 1}: ${line}`)
     .join("\n");
 }
@@ -102,10 +102,10 @@ export async function POST(req: NextRequest) {
   const d = parsed.data;
   const langRule =
     d.chatLang === "hindi"
-      ? "Write headline and detail in simple Hindi (Devanagari) with C++ identifiers in English."
+      ? "Write headline and detail in polite, professional Hindi (Devanagari) with C++ identifiers in English. No slang."
       : d.chatLang === "english"
-        ? "Write headline and detail in crisp, natural English."
-        : "Write headline and detail in short, natural Hinglish (Roman Hindi + English).";
+        ? "Write headline and detail in crisp, professional English. Never use casual slang like 'bhai', 'bhaiya', 'yaar', or 'bro'."
+        : "Write headline and detail in polite, professional Hinglish (respectful 'aap' register). Never use slang like 'bhai', 'bhaiya', 'yaar', or 'tera'.";
 
   const spoilerRule = d.allowLogicHints
     ? "You may flag both C++ implementation bugs AND algorithmic/edge-case flaws relative to the editorial, without dumping full code."

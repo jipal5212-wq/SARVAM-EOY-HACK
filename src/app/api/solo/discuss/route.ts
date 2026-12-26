@@ -21,7 +21,7 @@ import {
 
 const schema = z.object({
   content: z.string().trim().min(1).max(3000),
-  chatLang: z.enum(["hinglish", "hindi", "english"]).default("hinglish"),
+  chatLang: z.enum(["hinglish", "hindi", "english"]).default("english"),
   currentCode: z.string().max(60000).optional(),
   isVoice: z.boolean().optional(),
   voiceMode: z.boolean().optional(),
