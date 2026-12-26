@@ -497,25 +497,53 @@ export function SoloAiPanel({
       {tab === "solution" && solo.gaveUp ? (
         <div className="flex-1 overflow-y-auto p-3.5">
           {!solo.solution ? (
-            <div className="ed-subtle flex items-center justify-between gap-3 rounded-xl p-3.5 text-xs text-[var(--text-muted)]">
-              <span>
-                {solo.editorialStatus === "preparing"
-                  ? "Preparing editorial breakdown…"
-                  : "Editorial notes unavailable right now. Ask Sarvam Dost in Discuss."}
-              </span>
-              {solo.editorialStatus === "error" && (
-                <button
-                  type="button"
-                  onClick={() => void onRetryNotes()}
-                  className="shrink-0 font-medium text-[var(--accent)] hover:underline"
-                >
-                  Retry
-                </button>
-              )}
+            <div className="ed-subtle space-y-3 rounded-xl p-3.5 text-xs text-[var(--text-muted)]">
+              <div className="flex items-center justify-between gap-3">
+                <span>
+                  {solo.editorialStatus === "preparing"
+                    ? "Preparing editorial breakdown…"
+                    : "Editorial notes unavailable right now. You can still discuss the problem with Simran."}
+                </span>
+                {solo.editorialStatus === "error" && (
+                  <button
+                    type="button"
+                    onClick={() => void onRetryNotes()}
+                    className="shrink-0 font-medium text-[var(--accent)] hover:underline"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={openLiveVoice}
+                className="ed-btn-accent inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition"
+              >
+                <AudioLines className="h-3.5 w-3.5" />
+                Discuss solution (Voice)
+              </button>
             </div>
           ) : (
             <div className="space-y-3 font-serif text-[14.5px] leading-[1.62] text-[var(--text)]">
-              <div className="flex justify-end font-sans">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-sans">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={openLiveVoice}
+                    className="ed-btn-accent inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition"
+                  >
+                    <AudioLines className="h-3.5 w-3.5" />
+                    Discuss solution (Voice)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab("discuss")}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)]"
+                  >
+                    <MessageSquare className="h-3 w-3" />
+                    Ask in chat
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => void handleCopySolution()}

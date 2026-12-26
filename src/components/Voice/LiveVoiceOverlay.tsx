@@ -215,6 +215,10 @@ export function LiveVoiceOverlay({
   const currentBlobUrlRef = useRef<string | null>(null);
   const vadHandleRef = useRef<MicVadHandle | null>(null);
   const vadModeRef = useRef<VadEngine>("silero");
+  const sileroChunksRef = useRef<Float32Array[]>([]);
+  const sileroSpeechStartRef = useRef(0);
+  const sileroFlushingRef = useRef(false);
+  const hearingSpeechRef = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const micAnalyserRef = useRef<AnalyserNode | null>(null);
@@ -362,6 +366,33 @@ export function LiveVoiceOverlay({
     }
   }, [setPhaseSync, stopRecorder]);
 
+  const flushSileroBuffer = useCallback(() => {
+    if (sileroFlushingRef.current || !aliveRef.current || mutedRef.current) return;
+    if (phaseRef.current !== "listening") return;
+    const chunks = sileroChunksRef.current;
+    sileroChunksRef.current = [];
+    sileroSpeechStartRef.current = 0;
+    hearingSpeechRef.current = false;
+    setHearingSpeech(false);
+    if (chunks.length === 0) return;
+    let totalLen = 0;
+    for (const c of chunks) totalLen += c.length;
+    if (totalLen < 2800) return;
+    const merged = new Float32Array(totalLen);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.length;
+    }
+    sileroFlushingRef.current = true;
+    const wavBlob = encodePcm16Wav(merged, 16000);
+    setLastClipSec(Math.round((merged.length / 16000) * 10) / 10);
+    const seq = turnSeqRef.current;
+    void processTurnRef.current(wavBlob, seq, "speech.wav").finally(() => {
+      sileroFlushingRef.current = false;
+    });
+  }, []);
+
   const enterListening = useCallback(() => {
     if (!aliveRef.current) return;
     if (mutedRef.current) {
@@ -371,6 +402,10 @@ export function LiveVoiceOverlay({
     hasSpokenRef.current = false;
     speechStartedAtRef.current = 0;
     lastVoiceAtRef.current = 0;
+    sileroChunksRef.current = [];
+    sileroSpeechStartRef.current = 0;
+    sileroFlushingRef.current = false;
+    hearingSpeechRef.current = false;
     setHearingSpeech(false);
     setPhaseSync("listening");
     if (vadModeRef.current === "rms") {
@@ -728,14 +763,14 @@ export function LiveVoiceOverlay({
       const vadMod = await import("@ricky0123/vad-web");
       if (!aliveRef.current) return;
       const myVad = await vadMod.MicVAD.new({
-        model: "legacy",
+        model: "v5",
         onnxWASMBasePath: ORT_WASM_BASE,
         baseAssetPath: VAD_ASSET_BASE,
         processorType: "auto",
-        positiveSpeechThreshold: 0.42,
-        negativeSpeechThreshold: 0.28,
-        redemptionMs: 750,
-        minSpeechMs: 180,
+        positiveSpeechThreshold: 0.6,
+        negativeSpeechThreshold: 0.4,
+        redemptionMs: 700,
+        minSpeechMs: 220,
         onFrameProcessed: (probs, frame) => {
           if (!aliveRef.current || mutedRef.current) return;
           const p = typeof probs?.isSpeech === "number" ? probs.isSpeech : 0;
@@ -743,25 +778,38 @@ export function LiveVoiceOverlay({
           const combined = Math.max(p, Math.min(1, rms * 14));
           smoothLevelRef.current = smoothLevelRef.current * 0.65 + combined * 0.35;
           const now = performance.now();
+          if (phaseRef.current === "listening" && hearingSpeechRef.current && frame && !sileroFlushingRef.current) {
+            sileroChunksRef.current.push(new Float32Array(frame));
+            if (sileroSpeechStartRef.current > 0 && now - sileroSpeechStartRef.current >= 15_000) {
+              flushSileroBuffer();
+              return;
+            }
+          }
           if (now - lastLevelPaintRef.current >= 55) {
             lastLevelPaintRef.current = now;
             setLevel(smoothLevelRef.current);
-            setMicActive(rms > 0.012 || p > 0.35);
+            setMicActive(rms > 0.015 || p > 0.45);
           }
         },
         onSpeechStart: () => {
           if (!aliveRef.current || mutedRef.current) return;
+          if (phaseRef.current === "thinking") {
+            return;
+          }
           if (phaseRef.current === "speaking") {
             if (bargeTimerRef.current) clearTimeout(bargeTimerRef.current);
             bargeTimerRef.current = setTimeout(() => {
               if (aliveRef.current && !mutedRef.current && phaseRef.current === "speaking") {
                 interruptAndListen();
               }
-            }, 140);
+            }, 300);
             return;
           }
-          if (phaseRef.current === "listening") {
+          if (phaseRef.current === "listening" && !sileroFlushingRef.current) {
             setErrorMsg(null);
+            sileroChunksRef.current = [];
+            sileroSpeechStartRef.current = performance.now();
+            hearingSpeechRef.current = true;
             setHearingSpeech(true);
           }
         },
@@ -770,7 +818,12 @@ export function LiveVoiceOverlay({
             clearTimeout(bargeTimerRef.current);
             bargeTimerRef.current = null;
           }
-          if (aliveRef.current) setHearingSpeech(false);
+          if (aliveRef.current) {
+            sileroChunksRef.current = [];
+            sileroSpeechStartRef.current = 0;
+            hearingSpeechRef.current = false;
+            setHearingSpeech(false);
+          }
         },
         onSpeechEnd: (audio: Float32Array) => {
           if (bargeTimerRef.current) {
@@ -778,15 +831,32 @@ export function LiveVoiceOverlay({
             bargeTimerRef.current = null;
           }
           if (!aliveRef.current || mutedRef.current) return;
-          if (audio.length < 2800) {
+          if (phaseRef.current === "thinking" || sileroFlushingRef.current) {
+            sileroChunksRef.current = [];
+            sileroSpeechStartRef.current = 0;
+            hearingSpeechRef.current = false;
             setHearingSpeech(false);
             return;
           }
-          const wavBlob = encodePcm16Wav(audio, 16000);
-          setLastClipSec(Math.round((audio.length / 16000) * 10) / 10);
-          if (phaseRef.current === "speaking" || phaseRef.current === "thinking") {
+          if (phaseRef.current === "speaking") {
+            if (audio.length < 4800) {
+              return;
+            }
             cancelInflight();
           }
+          if (audio.length < 2800) {
+            sileroChunksRef.current = [];
+            sileroSpeechStartRef.current = 0;
+            hearingSpeechRef.current = false;
+            setHearingSpeech(false);
+            return;
+          }
+          sileroChunksRef.current = [];
+          sileroSpeechStartRef.current = 0;
+          hearingSpeechRef.current = false;
+          setHearingSpeech(false);
+          const wavBlob = encodePcm16Wav(audio, 16000);
+          setLastClipSec(Math.round((audio.length / 16000) * 10) / 10);
           const seq = turnSeqRef.current;
           void processTurnRef.current(wavBlob, seq, "speech.wav");
         },
@@ -847,7 +917,7 @@ export function LiveVoiceOverlay({
       }
       setPhaseSync("error");
     }
-  }, [cancelInflight, cleanup, enterListening, interruptAndListen, setPhaseSync, startRmsFallbackLoop]);
+  }, [cancelInflight, cleanup, enterListening, flushSileroBuffer, interruptAndListen, setPhaseSync, startRmsFallbackLoop]);
 
   useEffect(() => {
     if (!open) {
@@ -918,10 +988,14 @@ export function LiveVoiceOverlay({
       interruptAndListen();
       return;
     }
-    if (phase === "listening" && vadModeRef.current === "rms" && hasSpokenRef.current) {
-      hasSpokenRef.current = false;
-      setHearingSpeech(false);
-      stopRecorder(true);
+    if (phase === "listening" && hearingSpeech) {
+      if (vadModeRef.current === "rms" && hasSpokenRef.current) {
+        hasSpokenRef.current = false;
+        setHearingSpeech(false);
+        stopRecorder(true);
+      } else if (vadModeRef.current === "silero") {
+        flushSileroBuffer();
+      }
       return;
     }
     if (phase === "muted") {
@@ -1104,13 +1178,17 @@ export function LiveVoiceOverlay({
           {muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
         </button>
 
-        {phase === "listening" && vadEngine === "rms" && hearingSpeech && (
+        {phase === "listening" && hearingSpeech && (
           <button
             type="button"
             onClick={() => {
-              hasSpokenRef.current = false;
-              setHearingSpeech(false);
-              stopRecorder(true);
+              if (vadModeRef.current === "rms") {
+                hasSpokenRef.current = false;
+                setHearingSpeech(false);
+                stopRecorder(true);
+              } else {
+                flushSileroBuffer();
+              }
             }}
             aria-label="Send now"
             className="ed-btn-accent inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-medium"
