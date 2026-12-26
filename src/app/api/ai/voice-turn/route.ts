@@ -254,8 +254,8 @@ export async function POST(req: NextRequest) {
           ],
           {
             model: "sarvam-105b-conversations",
-            temperature: 0.55,
-            maxTokens: 160,
+            temperature: 0.68,
+            maxTokens: 185,
             timeoutMs: 18000,
           }
         )) {
