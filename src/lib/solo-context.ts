@@ -50,7 +50,7 @@ export const soloProblemContextSchema = z.object({
 
 export const soloHistoryItemSchema = z.object({
   role: z.enum(["user", "assistant"]),
-  content: z.string().max(4000),
+  content: z.string().max(12000),
 });
 
 export const soloContextSchema = z.object({

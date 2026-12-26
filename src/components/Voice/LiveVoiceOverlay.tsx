@@ -216,6 +216,7 @@ export function LiveVoiceOverlay({
   const [level, setLevel] = useState(0);
   const [micActive, setMicActive] = useState(false);
   const [lastClipSec, setLastClipSec] = useState<number | null>(null);
+  const [activeToolLabel, setActiveToolLabel] = useState<string | null>(null);
   const [boxSize, setBoxSize] = useState({ w: 320, h: 240 });
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastLevelPaintRef = useRef(0);
@@ -611,6 +612,10 @@ export function LiveVoiceOverlay({
           if (!raw) continue;
           let msg: {
             type?: string;
+            name?: string;
+            label?: string;
+            tool?: string | null;
+            spokenText?: string;
             text?: string;
             audioBase64?: string;
             mimeType?: string;
@@ -624,13 +629,17 @@ export function LiveVoiceOverlay({
             continue;
           }
 
-          if (msg.type === "delta" && msg.text) {
+          if (msg.type === "tool" && msg.label) {
+            setActiveToolLabel(msg.label);
+            setThinkStep("replying");
+          } else if (msg.type === "delta" && msg.text) {
             captionAcc += msg.text;
             setAiCaption(captionAcc);
             if (!receivedAnyAudio) {
               setThinkStep("voicing");
             }
           } else if (msg.type === "audio" && msg.audioBase64) {
+            setActiveToolLabel(null);
             receivedAnyAudio = true;
             const blobUrl = base64AudioToBlobUrl(
               msg.audioBase64,
@@ -638,7 +647,10 @@ export function LiveVoiceOverlay({
             );
             enqueueAudioChunk(blobUrl, msg.text || "", seq);
           } else if (msg.type === "done") {
-            if (msg.assistantMessage?.content) {
+            setActiveToolLabel(null);
+            if (msg.spokenText) {
+              setAiCaption(msg.spokenText);
+            } else if (msg.assistantMessage?.content) {
               setAiCaption(msg.assistantMessage.content);
             }
             if (onTurnCompleteRef.current) {
@@ -648,6 +660,7 @@ export function LiveVoiceOverlay({
               });
             }
           } else if (msg.type === "error") {
+            setActiveToolLabel(null);
             setErrorMsg(msg.error || "Voice turn interrupted.");
           }
         }
@@ -1080,13 +1093,15 @@ export function LiveVoiceOverlay({
             ? "Mic active · Listening"
             : "Listening · Speak now"
         : phase === "thinking"
-          ? thinkStep === "transcribing"
-            ? lastClipSec
-              ? `Transcribing ${lastClipSec}s…`
-              : "Transcribing…"
-            : thinkStep === "voicing"
-              ? "Codi is replying…"
-              : "Thinking…"
+          ? activeToolLabel
+            ? activeToolLabel
+            : thinkStep === "transcribing"
+              ? lastClipSec
+                ? `Transcribing ${lastClipSec}s…`
+                : "Transcribing…"
+              : thinkStep === "voicing"
+                ? "Codi is replying…"
+                : "Thinking…"
           : phase === "speaking"
             ? "Codi is speaking"
             : phase === "muted"

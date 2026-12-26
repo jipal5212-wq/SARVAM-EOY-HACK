@@ -1133,7 +1133,7 @@ export async function addSpaceAiExchange(
     const assistantMessage: SpaceMessage = {
       id: crypto.randomUUID(),
       ...assistantMsg,
-      content: assistantMsg.content.slice(0, 4000),
+      content: assistantMsg.content.slice(0, 12000),
       createdAt: now,
     };
     space.messages.push(userMessage, assistantMessage);

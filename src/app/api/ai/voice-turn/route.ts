@@ -32,6 +32,11 @@ import {
   toSpaceView,
 } from "@/lib/spaces";
 import { extractReadySentence, toSpeakableText } from "@/lib/voice-text";
+import {
+  detectVoiceTool,
+  executeVoiceTool,
+  getVoiceToolLabel,
+} from "@/lib/voice-tools";
 
 export const maxDuration = 60;
 
@@ -85,6 +90,16 @@ export async function POST(req: NextRequest) {
         problemKey: string;
         startedAt: string | null;
       };
+  let toolContext: {
+    problemName: string;
+    problemRating: number;
+    pastedStatement: string;
+    currentCode: string;
+    solved: boolean;
+    editorial: Parameters<typeof executeVoiceTool>[0]["editorial"];
+    runSummary?: string;
+    visionNotes?: string;
+  };
 
   if (d.mode === "space") {
     if (!d.spaceCode) {
@@ -127,6 +142,14 @@ export async function POST(req: NextRequest) {
       },
       space.editorial
     );
+    toolContext = {
+      problemName: `${space.problem.key} - ${space.problem.name}`,
+      problemRating: space.problem.rating,
+      pastedStatement: buildSpaceStatementText(space.problem),
+      currentCode: d.currentCode ?? member.code,
+      solved: view.timerEnded,
+      editorial: space.editorial,
+    };
     persistKind = {
       kind: "space",
       spaceCode: space.code,
@@ -193,6 +216,16 @@ export async function POST(req: NextRequest) {
       },
       activeEditorial
     );
+    toolContext = {
+      problemName: `${activeProblemKey} - ${activeProblemName}`,
+      problemRating: activeProblemRating,
+      pastedStatement: activeStatement,
+      currentCode: d.currentCode ?? (serverMatches ? session.code : ""),
+      solved: activeGaveUp,
+      editorial: activeEditorial,
+      runSummary: ctx?.runSummary,
+      visionNotes: ctx?.visionNotes,
+    };
     persistKind = {
       kind: "solo",
       serverMatches,
@@ -247,36 +280,78 @@ export async function POST(req: NextRequest) {
       };
 
       try {
-        for await (const delta of sarvamChatStream(
-          [
-            { role: "system", content: systemPrompt },
-            ...getVoiceStyleFewShot(d.chatLang),
-            ...history,
-            { role: "user", content: d.content },
-          ],
-          {
-            model: "sarvam-105b-conversations",
-            temperature: 0.74,
-            maxTokens: 185,
-            timeoutMs: 18000,
-          }
-        )) {
-          if (req.signal.aborted) break;
-          fullText += delta;
-          sentenceBuf += delta;
-          send({ type: "delta", text: delta });
+        const matchedTool = detectVoiceTool(d.content);
+        let spokenForDone = "";
+        let executedToolName: string | null = null;
 
-          let ready = extractReadySentence(sentenceBuf);
+        if (matchedTool) {
+          executedToolName = matchedTool;
+          send({ type: "tool", name: matchedTool, label: getVoiceToolLabel(matchedTool) });
+          const toolRes = await executeVoiceTool({
+            tool: matchedTool,
+            problemName: toolContext.problemName,
+            problemRating: toolContext.problemRating,
+            pastedStatement: toolContext.pastedStatement,
+            currentCode: toolContext.currentCode,
+            chatLang: d.chatLang,
+            solved: toolContext.solved,
+            editorial: toolContext.editorial,
+            runSummary: toolContext.runSummary,
+            visionNotes: toolContext.visionNotes,
+          });
+          if (req.signal.aborted) {
+            controller.close();
+            return;
+          }
+          spokenForDone = toolRes.spokenText;
+          fullText = toolRes.chatMarkdown;
+          send({ type: "delta", text: toolRes.spokenText });
+
+          let rest = toolRes.spokenText;
+          let ready = extractReadySentence(rest);
           while (ready) {
             scheduleSentence(ready.sentence);
-            sentenceBuf = ready.rest;
-            ready = extractReadySentence(sentenceBuf);
+            rest = ready.rest;
+            ready = extractReadySentence(rest);
           }
-        }
+          if (rest.trim()) {
+            scheduleSentence(rest.trim());
+          }
+        } else {
+          for await (const delta of sarvamChatStream(
+            [
+              { role: "system", content: systemPrompt },
+              ...getVoiceStyleFewShot(d.chatLang),
+              ...history.map((h) => ({
+                role: h.role,
+                content: h.content.slice(0, 2000),
+              })),
+              { role: "user", content: d.content },
+            ],
+            {
+              model: "sarvam-105b-conversations",
+              temperature: 0.74,
+              maxTokens: 185,
+              timeoutMs: 18000,
+            }
+          )) {
+            if (req.signal.aborted) break;
+            fullText += delta;
+            sentenceBuf += delta;
+            send({ type: "delta", text: delta });
 
-        if (!req.signal.aborted && sentenceBuf.trim()) {
-          scheduleSentence(sentenceBuf.trim());
-          sentenceBuf = "";
+            let ready = extractReadySentence(sentenceBuf);
+            while (ready) {
+              scheduleSentence(ready.sentence);
+              sentenceBuf = ready.rest;
+              ready = extractReadySentence(sentenceBuf);
+            }
+          }
+
+          if (!req.signal.aborted && sentenceBuf.trim()) {
+            scheduleSentence(sentenceBuf.trim());
+            sentenceBuf = "";
+          }
         }
 
         await Promise.all(ttsChain);
@@ -307,7 +382,7 @@ export async function POST(req: NextRequest) {
           role: "assistant",
           lang: d.chatLang,
           source: "voice",
-          content: finalReply.slice(0, 4000),
+          content: finalReply.slice(0, 12000),
           createdAt: now,
         };
 
@@ -363,7 +438,13 @@ export async function POST(req: NextRequest) {
           }
         }
 
-        send({ type: "done", userMessage, assistantMessage });
+        send({
+          type: "done",
+          tool: executedToolName,
+          spokenText: spokenForDone || undefined,
+          userMessage,
+          assistantMessage,
+        });
       } catch (err) {
         console.error("Voice-turn stream error:", err instanceof Error ? err.message : err);
         send({ type: "error", error: "Could not complete voice turn right now." });
