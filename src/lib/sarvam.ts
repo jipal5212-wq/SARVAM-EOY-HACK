@@ -419,10 +419,86 @@ export async function sarvamStt(
   }
 }
 
+export const TTS_DEFAULT_SPEAKER_HI = "amit_hi_conversational";
+export const TTS_DEFAULT_SPEAKER_EN = "aayan_hi_conversational";
+
+export function defaultTtsSpeakerForLang(languageCode: string): string {
+  return languageCode.startsWith("en") ? TTS_DEFAULT_SPEAKER_EN : TTS_DEFAULT_SPEAKER_HI;
+}
+
+export async function* sarvamChatStream(
+  messages: SarvamChatMessage[],
+  opts: SarvamChatOptions = {}
+): AsyncGenerator<string, void, unknown> {
+  const apiKey = requireApiKey();
+  const model = opts.model ?? "sarvam-105b-conversations";
+  const timeoutMs = opts.timeoutMs ?? 20000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  const body: Record<string, unknown> = {
+    model,
+    messages,
+    temperature: opts.temperature ?? 0.55,
+    stream: true,
+  };
+  if (typeof opts.maxTokens === "number") {
+    body.max_tokens = opts.maxTokens;
+  }
+
+  try {
+    const res = await fetch(`${SARVAM_BASE_URL}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "api-subscription-key": apiKey,
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    if (!res.ok || !res.body) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(`Sarvam stream failed (${res.status}): ${errText.slice(0, 200)}`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(payload) as {
+            choices?: Array<{ delta?: { content?: string | null } }>;
+          };
+          const chunk = parsed.choices?.[0]?.delta?.content;
+          if (typeof chunk === "string" && chunk.length > 0) {
+            yield chunk;
+          }
+        } catch {
+          continue;
+        }
+      }
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function sarvamTts(
   text: string,
   languageCode: string = "hi-IN",
-  speaker: string = "shubh"
+  speaker?: string
 ): Promise<SarvamTtsResult> {
   const apiKey = requireApiKey();
   const trimmed = text.trim().slice(0, 1200);
@@ -430,8 +506,9 @@ export async function sarvamTts(
     throw new NonRetryableError("Text is required for TTS");
   }
 
+  const chosenSpeaker = speaker || defaultTtsSpeakerForLang(languageCode);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
+  const timer = setTimeout(() => controller.abort(), 20000);
 
   try {
     const res = await fetch(`${SARVAM_BASE_URL}/text-to-speech`, {
@@ -442,10 +519,11 @@ export async function sarvamTts(
       },
       body: JSON.stringify({
         text: trimmed,
-        language_code: languageCode,
-        speaker,
-        model: "bulbul:v3",
+        target_language_code: languageCode,
+        speaker: chosenSpeaker,
+        model: "bulbul:v4-flash",
         output_audio_codec: "mp3",
+        speech_sample_rate: 24000,
       }),
       signal: controller.signal,
     });

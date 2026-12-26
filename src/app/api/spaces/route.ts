@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { attachGuestCookie, resolveSpaceActor } from "@/lib/guest";
+import { isKvConfigured } from "@/lib/kv-store";
 import {
   createSpace,
   DEFAULT_SPACE_DURATION_MINUTES,
@@ -24,7 +25,11 @@ const createSchema = z.object({
 export async function GET(req: NextRequest) {
   const { actorId, guestId, isNew } = await resolveSpaceActor(req);
   const spaces = await listSpacesForUser(actorId);
-  const res = NextResponse.json({ spaces }, { headers: { "Cache-Control": "no-store" } });
+  const sharedStore = isKvConfigured() || !process.env.VERCEL;
+  const res = NextResponse.json(
+    { spaces, sharedStore },
+    { headers: { "Cache-Control": "no-store" } }
+  );
   if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }
@@ -56,6 +61,6 @@ export async function POST(req: NextRequest) {
   });
 
   const res = NextResponse.json({ space: toSpaceView(space, actorId) }, { status: 201 });
-  if (isNew) attachGuestCookie(res, guestId);
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

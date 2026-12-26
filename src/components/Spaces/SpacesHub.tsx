@@ -26,6 +26,7 @@ export function SpacesHub() {
   const [nickname, setNickname] = useState("");
   const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [sharedStore, setSharedStore] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [roomName, setRoomName] = useState("");
   const [durationMinutes, setDurationMinutes] = useState(45);
@@ -61,8 +62,14 @@ export function SpacesHub() {
         setLoadError("Could not load active spaces right now.");
         return;
       }
-      const data = (await res.json().catch(() => ({}))) as { spaces?: SpaceSummary[] };
+      const data = (await res.json().catch(() => ({}))) as {
+        spaces?: SpaceSummary[];
+        sharedStore?: boolean;
+      };
       setSpaces(Array.isArray(data.spaces) ? data.spaces : []);
+      if (typeof data.sharedStore === "boolean") {
+        setSharedStore(data.sharedStore);
+      }
     } catch {
       setLoadError("Network error while loading spaces.");
     } finally {
@@ -204,6 +211,15 @@ export function SpacesHub() {
             className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-sm text-[var(--text)] placeholder:text-[var(--text-soft)] outline-none focus:border-[var(--accent)]"
           />
         </div>
+
+        {!sharedStore && (
+          <div
+            role="status"
+            className="mt-6 rounded-xl border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-4 py-3 text-sm text-[var(--warn)]"
+          >
+            Shared Spaces need <span className="font-semibold">Upstash Redis</span> (free tier) connected under Vercel Project → Storage so all room actions and problem loads sync across serverless instances. <Link href="/solo" className="font-medium underline">Solo mode</Link> works right now without it.
+          </div>
+        )}
 
         {error && (
           <div

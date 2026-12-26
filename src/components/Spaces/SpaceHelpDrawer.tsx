@@ -470,6 +470,7 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
           open={liveVoiceOpen}
           onClose={() => setLiveVoiceOpen(false)}
           discussUrl={`/api/spaces/${space.code}/discuss`}
+          spaceCode={space.code}
           problemLabel={space.problem?.key ?? space.name}
           problemKey={space.problem?.key}
           chatLang={chatLang}

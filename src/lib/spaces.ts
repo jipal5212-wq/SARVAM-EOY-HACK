@@ -3,6 +3,7 @@ import fs from "fs/promises";
 import path from "path";
 import type { StructuredCfStatement } from "./cf-dataset";
 import { getDataDir } from "./data-dir";
+import { isKvConfigured, kvDel, kvGetJson, kvSAdd, kvSetJson, kvSMembers, kvSRem } from "./kv-store";
 import type { EditorialBrief } from "./sarvam";
 import type { ChatLang, CfProblem } from "./types";
 
@@ -246,7 +247,35 @@ function capMessages(messages: SpaceMessage[]): SpaceMessage[] {
   return kept;
 }
 
+const KV_SPACES_INDEX = "fcp:spaces:index";
+const KV_SPACE_PREFIX = "fcp:space:";
+const KV_SPACE_TTL_SECONDS = 3 * 60 * 60;
+
 async function readSpacesStore(): Promise<SpacesStoreData> {
+  if (isKvConfigured()) {
+    try {
+      const codes = await kvSMembers(KV_SPACES_INDEX);
+      if (codes.length === 0) return { spaces: [] };
+      const rows = await Promise.all(
+        codes.map(async (c) => ({
+          code: c,
+          space: await kvGetJson<SpaceRecord>(`${KV_SPACE_PREFIX}${c}`),
+        }))
+      );
+      const spaces: SpaceRecord[] = [];
+      for (const row of rows) {
+        if (row.space) {
+          spaces.push(row.space);
+        } else {
+          await kvSRem(KV_SPACES_INDEX, row.code).catch(() => undefined);
+        }
+      }
+      return { spaces };
+    } catch (err) {
+      console.error("Spaces KV read warning:", err instanceof Error ? err.message : err);
+      return { spaces: [] };
+    }
+  }
   try {
     const raw = await fs.readFile(SPACES_PATH, "utf8");
     const parsed = JSON.parse(raw) as Partial<SpacesStoreData>;
@@ -259,7 +288,39 @@ async function readSpacesStore(): Promise<SpacesStoreData> {
   }
 }
 
-async function writeSpacesStore(data: SpacesStoreData): Promise<void> {
+async function writeSpacesStore(
+  data: SpacesStoreData,
+  prevCodes?: Set<string>,
+  prevSnapshots?: Map<string, string>
+): Promise<void> {
+  if (isKvConfigured()) {
+    const nextCodes = new Set(data.spaces.map((s) => s.code));
+    const ops: Array<Promise<void>> = [];
+    for (const s of data.spaces) {
+      const serialized = JSON.stringify(s);
+      if (prevSnapshots && prevSnapshots.get(s.code) === serialized) {
+        continue;
+      }
+      const endsMs = getSpaceEndsMs(s);
+      const ttlSec = endsMs
+        ? Math.max(300, Math.ceil((endsMs + SPACE_POST_END_TTL_MS - Date.now()) / 1000))
+        : KV_SPACE_TTL_SECONDS;
+      ops.push(kvSetJson(`${KV_SPACE_PREFIX}${s.code}`, s, ttlSec));
+      if (!prevCodes?.has(s.code)) {
+        ops.push(kvSAdd(KV_SPACES_INDEX, s.code));
+      }
+    }
+    if (prevCodes) {
+      for (const oldCode of prevCodes) {
+        if (!nextCodes.has(oldCode)) {
+          ops.push(kvDel(`${KV_SPACE_PREFIX}${oldCode}`));
+          ops.push(kvSRem(KV_SPACES_INDEX, oldCode));
+        }
+      }
+    }
+    await Promise.all(ops);
+    return;
+  }
   await fs.mkdir(DATA_DIR, { recursive: true });
   const tempPath = `${SPACES_PATH}.${crypto.randomUUID()}.tmp`;
   await fs.writeFile(tempPath, JSON.stringify(data), "utf8");
@@ -321,9 +382,13 @@ function pruneStore(store: SpacesStoreData, nowMs: number): boolean {
 function mutateSpaces<T>(fn: (store: SpacesStoreData) => T | Promise<T>): Promise<T> {
   const next = writeQueue.then(async () => {
     const store = await readSpacesStore();
+    const prevCodes = isKvConfigured() ? new Set(store.spaces.map((s) => s.code)) : undefined;
+    const prevSnapshots = isKvConfigured()
+      ? new Map(store.spaces.map((s) => [s.code, JSON.stringify(s)]))
+      : undefined;
     pruneStore(store, Date.now());
     const result = await fn(store);
-    await writeSpacesStore(store);
+    await writeSpacesStore(store, prevCodes, prevSnapshots);
     return result;
   });
   writeQueue = next.catch(() => undefined);
@@ -488,9 +553,13 @@ export function toSpaceView(space: SpaceRecord, viewerUserId: string): SpaceView
 export async function listSpacesForUser(userId: string): Promise<SpaceSummary[]> {
   const next = writeQueue.then(async () => {
     const store = await readSpacesStore();
+    const prevCodes = isKvConfigured() ? new Set(store.spaces.map((s) => s.code)) : undefined;
+    const prevSnapshots = isKvConfigured()
+      ? new Map(store.spaces.map((s) => [s.code, JSON.stringify(s)]))
+      : undefined;
     const nowMs = Date.now();
     if (pruneStore(store, nowMs)) {
-      await writeSpacesStore(store);
+      await writeSpacesStore(store, prevCodes, prevSnapshots);
     }
     return store.spaces
       .filter((s) => s.members.some((m) => m.userId === userId))
@@ -523,8 +592,12 @@ export async function getSpaceByCode(code: string): Promise<SpaceRecord | null> 
   const normalized = code.trim().toUpperCase();
   const next = writeQueue.then(async () => {
     const store = await readSpacesStore();
+    const prevCodes = isKvConfigured() ? new Set(store.spaces.map((s) => s.code)) : undefined;
+    const prevSnapshots = isKvConfigured()
+      ? new Map(store.spaces.map((s) => [s.code, JSON.stringify(s)]))
+      : undefined;
     if (pruneStore(store, Date.now())) {
-      await writeSpacesStore(store);
+      await writeSpacesStore(store, prevCodes, prevSnapshots);
     }
     return store.spaces.find((s) => s.code === normalized) ?? null;
   });
@@ -536,6 +609,10 @@ export async function touchSpaceMember(code: string, userId: string): Promise<Sp
   const normalized = code.trim().toUpperCase();
   const next = writeQueue.then(async () => {
     const store = await readSpacesStore();
+    const prevCodes = isKvConfigured() ? new Set(store.spaces.map((s) => s.code)) : undefined;
+    const prevSnapshots = isKvConfigured()
+      ? new Map(store.spaces.map((s) => [s.code, JSON.stringify(s)]))
+      : undefined;
     const nowMs = Date.now();
     let dirty = pruneStore(store, nowMs);
     const space = store.spaces.find((s) => s.code === normalized) ?? null;
@@ -550,7 +627,7 @@ export async function touchSpaceMember(code: string, userId: string): Promise<Sp
       }
     }
     if (dirty) {
-      await writeSpacesStore(store);
+      await writeSpacesStore(store, prevCodes, prevSnapshots);
     }
     return space;
   });

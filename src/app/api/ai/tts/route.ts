@@ -2,9 +2,18 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { attachGuestCookie, getClientIp, resolveGuestSession } from "@/lib/guest";
 import { checkDualRateLimit } from "@/lib/rate-limit";
-import { chatLangToSarvamCode, sarvamTts } from "@/lib/sarvam";
+import {
+  chatLangToSarvamCode,
+  defaultTtsSpeakerForLang,
+  sarvamTts,
+} from "@/lib/sarvam";
 
-const ALLOWED_SPEAKERS = ["shubh", "anushka", "abhilash", "manisha", "vidya", "arya", "karun", "hitesh"] as const;
+const ALLOWED_SPEAKERS = [
+  "amit_hi_conversational",
+  "aayan_hi_conversational",
+  "ashutosh_hi_conversational",
+  "shubh_enhi_ads",
+] as const;
 
 const ttsSchema = z.object({
   text: z.string().trim().min(1).max(1200),
@@ -51,7 +60,7 @@ export async function POST(req: Request) {
     const result = await sarvamTts(
       parsed.data.text,
       languageCode,
-      parsed.data.speaker ?? "shubh"
+      parsed.data.speaker ?? defaultTtsSpeakerForLang(languageCode)
     );
     const res = NextResponse.json({
       audioBase64: result.audioBase64,
