@@ -76,6 +76,13 @@ export interface SoloEditorialBrief {
   hasStatement: boolean;
 }
 
+export interface SoloLiveReview {
+  status: "ok" | "bug" | "edge_case" | "hint";
+  headline: string;
+  detail: string;
+  lineHint: string | null;
+}
+
 export interface SoloContextPayload {
   problem: {
     contestId: number;
@@ -92,6 +99,9 @@ export interface SoloContextPayload {
   gaveUp: boolean;
   editorial: SoloEditorialBrief | null;
   history: Array<{ role: "user" | "assistant"; content: string }>;
+  runSummary?: string;
+  visionNotes?: string;
+  liveReview?: string;
 }
 
 export interface SoloView {

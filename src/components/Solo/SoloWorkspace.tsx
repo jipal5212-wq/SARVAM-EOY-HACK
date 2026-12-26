@@ -40,6 +40,7 @@ import {
   type SoloContextPayload,
   type SoloEditorialBrief,
   type SoloHint,
+  type SoloLiveReview,
   type SoloMessage,
   type SoloRunResponse,
   type SoloSolutionView,
@@ -76,6 +77,26 @@ const QUICK_PROBLEMS = [
 
 const LAYOUT_KEY = "fcp-solo-layout-v1";
 const SESSION_KEY = "fcp-solo-session-v1";
+const WATCH_KEY = "fcp-watch-enabled";
+
+function buildRunSummary(res: SoloRunResponse | null): string {
+  if (!res) return "";
+  if (res.compileError) {
+    return `Compilation Error:\n${res.compileError.slice(0, 1400)}`;
+  }
+  const header = `Passed ${res.passedCount}/${res.gradedCount} graded cases (${res.engine}).`;
+  const failed = res.results.find((r) => r.passed === false || !r.ok);
+  if (!failed) return header;
+  return [
+    header,
+    `First failure: Case ${failed.index} (${failed.status})`,
+    failed.stdout ? `stdout: ${failed.stdout.slice(0, 400)}` : "",
+    failed.expected ? `expected: ${failed.expected.slice(0, 400)}` : "",
+    failed.stderr ? `stderr: ${failed.stderr.slice(0, 400)}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 
 function buildSolutionView(
   brief: SoloEditorialBrief | null,
@@ -189,10 +210,20 @@ export function SoloWorkspace() {
   const [confirmGiveUp, setConfirmGiveUp] = useState(false);
   const [confirmTimerReset, setConfirmTimerReset] = useState(false);
   const [confirmCodeReset, setConfirmCodeReset] = useState(false);
+  const [watchEnabled, setWatchEnabled] = useState(true);
+  const [liveReview, setLiveReview] = useState<SoloLiveReview | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [visionNotes, setVisionNotes] = useState("");
+  const [visionScanning, setVisionScanning] = useState(false);
+  const [statementScanning, setStatementScanning] = useState(false);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [nowTick, setNowTick] = useState(Date.now());
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rightPaneRef = useRef<HTMLDivElement | null>(null);
+  const stmtScanInputRef = useRef<HTMLInputElement | null>(null);
+  const reviewAbortRef = useRef<AbortController | null>(null);
+  const reviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastReviewedSigRef = useRef("");
   const runTestsRef = useRef<() => void>(() => undefined);
   const formatCodeRef = useRef<() => void>(() => undefined);
   const codeInitRef = useRef(false);
@@ -217,6 +248,8 @@ export function SoloWorkspace() {
 
   useEffect(() => {
     try {
+      const watchRaw = window.localStorage.getItem(WATCH_KEY);
+      if (watchRaw === "false") setWatchEnabled(false);
       const raw = window.localStorage.getItem(LAYOUT_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as {
@@ -297,6 +330,8 @@ export function SoloWorkspace() {
   useEffect(() => {
     return () => {
       if (editorialAbortRef.current) editorialAbortRef.current.abort();
+      if (reviewAbortRef.current) reviewAbortRef.current.abort();
+      if (reviewTimerRef.current) clearTimeout(reviewTimerRef.current);
       if (codeTimerRef.current) clearTimeout(codeTimerRef.current);
       if (testsTimerRef.current) clearTimeout(testsTimerRef.current);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -484,6 +519,9 @@ export function SoloWorkspace() {
       setConfirmTimerReset(false);
       setConfirmCodeReset(false);
       setEditingStatement(false);
+      setLiveReview(null);
+      setVisionNotes("");
+      lastReviewedSigRef.current = "";
       const resetCode = next.code || CPP_TEMPLATE;
       setCppCode(resetCode);
       latestCodeRef.current = resetCode;
@@ -1038,6 +1076,191 @@ export function SoloWorkspace() {
       }
     : null;
 
+  const runSummary = useMemo(() => buildRunSummary(runResult), [runResult]);
+
+  const toggleWatch = useCallback(() => {
+    setWatchEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(WATCH_KEY, String(next));
+      } catch {
+        void 0;
+      }
+      if (!next) {
+        if (reviewAbortRef.current) reviewAbortRef.current.abort();
+        if (reviewTimerRef.current) clearTimeout(reviewTimerRef.current);
+        setReviewLoading(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const triggerCodeReview = useCallback(
+    async (force = false) => {
+      const prob = solo?.problem;
+      if (!prob || !watchEnabled) return;
+      const trimmedCode = latestCodeRef.current.trim();
+      if (!force && trimmedCode === CPP_TEMPLATE.trim()) return;
+      if (trimmedCode.length < 20) return;
+
+      const sig = `${prob.key}:${trimmedCode}:${runSummary}:${visionNotes.slice(0, 200)}`;
+      if (!force && sig === lastReviewedSigRef.current) return;
+      lastReviewedSigRef.current = sig;
+
+      if (reviewAbortRef.current) reviewAbortRef.current.abort();
+      const controller = new AbortController();
+      reviewAbortRef.current = controller;
+      setReviewLoading(true);
+      try {
+        let lang: "hinglish" | "hindi" | "english" = "hinglish";
+        try {
+          const savedLang = window.localStorage.getItem("fcp-chat-lang");
+          if (savedLang === "hindi" || savedLang === "english" || savedLang === "hinglish") {
+            lang = savedLang;
+          }
+        } catch {
+          void 0;
+        }
+        const allowLogicHints =
+          solo.gaveUp || solo.demoUnlocked || solo.hintsUnlocked;
+        const stmt =
+          prob.pastedStatement ||
+          prob.structuredStatement?.description ||
+          "";
+        const res = await fetch("/api/ai/code-review", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            problemKey: prob.key,
+            problemName: prob.name,
+            problemRating: prob.rating,
+            tags: prob.tags,
+            pastedStatement: stmt,
+            currentCode: latestCodeRef.current,
+            runSummary: runSummary || undefined,
+            visionNotes: visionNotes || undefined,
+            editorial: allowLogicHints ? editorialBriefRef.current : null,
+            allowLogicHints,
+            chatLang: lang,
+          }),
+        });
+        if (controller.signal.aborted) return;
+        const data = (await res.json().catch(() => ({}))) as { review?: SoloLiveReview };
+        if (res.ok && data.review) {
+          setLiveReview(data.review);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+      } finally {
+        if (reviewAbortRef.current === controller) {
+          reviewAbortRef.current = null;
+          setReviewLoading(false);
+        }
+      }
+    },
+    [runSummary, solo, visionNotes, watchEnabled]
+  );
+
+  useEffect(() => {
+    if (!watchEnabled || !solo?.problem) return;
+    if (cppCode.trim() === CPP_TEMPLATE.trim() && !runSummary) return;
+    if (reviewTimerRef.current) clearTimeout(reviewTimerRef.current);
+    reviewTimerRef.current = setTimeout(() => {
+      void triggerCodeReview(false);
+    }, runSummary ? 1200 : 4500);
+    return () => {
+      if (reviewTimerRef.current) clearTimeout(reviewTimerRef.current);
+    };
+  }, [cppCode, runSummary, solo?.problem, triggerCodeReview, watchEnabled]);
+
+  const handleScanStatementFile = async (file: File) => {
+    if (!solo?.problem) return;
+    setStatementScanning(true);
+    setError(null);
+    setStatementNotice(null);
+    try {
+      let lang = "hinglish";
+      try {
+        lang = window.localStorage.getItem("fcp-chat-lang") || "hinglish";
+      } catch {
+        void 0;
+      }
+      const form = new FormData();
+      form.append("file", file);
+      form.append("chatLang", lang);
+      form.append("extractSamples", "true");
+      const res = await fetch("/api/ai/vision-parse", { method: "POST", body: form });
+      const data = (await res.json().catch(() => ({}))) as {
+        text?: string;
+        pages?: number;
+        samples?: Array<{ id: string; input: string; expected: string }>;
+        error?: string;
+      };
+      if (!res.ok || !data.text) {
+        setError(data.error || "Sarvam Vision could not read this file.");
+        return;
+      }
+      setStatementDraft(data.text);
+      stmtDirtyRef.current = true;
+      savedStmtRef.current = data.text;
+      const updatedProblem = { ...solo.problem, pastedStatement: data.text };
+      setSolo((prev) => (prev ? { ...prev, problem: updatedProblem } : prev));
+      if (Array.isArray(data.samples) && data.samples.length > 0) {
+        setTestCases(data.samples);
+        setStatementNotice(
+          `Sarvam Vision parsed ${data.pages ?? 1} page(s) and extracted ${data.samples.length} sample case(s).`
+        );
+      } else {
+        setStatementNotice(`Sarvam Vision parsed ${data.pages ?? 1} page(s) into the statement.`);
+      }
+      setEditingStatement(false);
+      void prepareEditorial(updatedProblem, { force: true });
+    } catch {
+      setError("Network error while scanning with Sarvam Vision.");
+    } finally {
+      setStatementScanning(false);
+    }
+  };
+
+  const handleScanNotesFile = async (file: File) => {
+    setVisionScanning(true);
+    setError(null);
+    try {
+      let lang = "hinglish";
+      try {
+        lang = window.localStorage.getItem("fcp-chat-lang") || "hinglish";
+      } catch {
+        void 0;
+      }
+      const form = new FormData();
+      form.append("file", file);
+      form.append("chatLang", lang);
+      const res = await fetch("/api/ai/vision-parse", { method: "POST", body: form });
+      const data = (await res.json().catch(() => ({}))) as {
+        text?: string;
+        pages?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.text) {
+        setError(data.error || "Sarvam Vision could not read this image.");
+        return;
+      }
+      setVisionNotes(data.text.slice(0, 2800));
+      setStatementNotice(
+        `Sarvam Vision attached notes (${data.pages ?? 1} page). Ask Simran or start Live Voice to discuss them.`
+      );
+      if (watchEnabled) {
+        lastReviewedSigRef.current = "";
+        void triggerCodeReview(true);
+      }
+    } catch {
+      setError("Network error while scanning notes.");
+    } finally {
+      setVisionScanning(false);
+    }
+  };
+
   const soloContext: SoloContextPayload | null = useMemo(() => {
     if (!solo?.problem) return null;
     return {
@@ -1059,8 +1282,13 @@ export function SoloWorkspace() {
         role: m.role,
         content: m.content,
       })),
+      runSummary: runSummary || undefined,
+      visionNotes: visionNotes || undefined,
+      liveReview: liveReview
+        ? `${liveReview.lineHint ? liveReview.lineHint + ": " : ""}${liveReview.headline} — ${liveReview.detail}`
+        : undefined,
     };
-  }, [editorialBrief, solo]);
+  }, [editorialBrief, liveReview, runSummary, solo, visionNotes]);
 
   const runBadge = runResult
     ? runResult.compileError
@@ -1457,31 +1685,46 @@ export function SoloWorkspace() {
                 </div>
               </div>
             ) : (
-              <CodeforcesStatement
-                contestId={liveSolo.problem.contestId}
-                problemIndex={liveSolo.problem.index}
-                problemName={liveSolo.problem.name}
-                rating={liveSolo.problem.rating}
-                url={liveSolo.problem.url}
-                tags={liveSolo.problem.tags}
-                tagsVisible={liveSolo.problem.tagsVisible}
-                pastedStatement={liveSolo.problem.pastedStatement}
-                structuredStatement={liveSolo.problem.structuredStatement ?? null}
-                editorialStatus={liveSolo.editorialStatus}
-                editorialHasStatement={Boolean(
-                  liveSolo.editorialHasStatement || liveSolo.problem.structuredStatement
-                )}
-                editorialSource={liveSolo.editorialSource}
-                fontSize={fontSize}
-                running={running}
-                onFontSizeChange={setFontSize}
-                onEditClick={() => {
-                  setStatementDraft(savedStmtRef.current);
-                  setEditingStatement(true);
-                }}
-                onRetryNotes={() => void retryNotes()}
-                onRunExample={handleRunExample}
-              />
+              <>
+                <input
+                  ref={stmtScanInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/tiff,application/pdf"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (file) void handleScanStatementFile(file);
+                  }}
+                />
+                <CodeforcesStatement
+                  contestId={liveSolo.problem.contestId}
+                  problemIndex={liveSolo.problem.index}
+                  problemName={liveSolo.problem.name}
+                  rating={liveSolo.problem.rating}
+                  url={liveSolo.problem.url}
+                  tags={liveSolo.problem.tags}
+                  tagsVisible={liveSolo.problem.tagsVisible}
+                  pastedStatement={liveSolo.problem.pastedStatement}
+                  structuredStatement={liveSolo.problem.structuredStatement ?? null}
+                  editorialStatus={liveSolo.editorialStatus}
+                  editorialHasStatement={Boolean(
+                    liveSolo.editorialHasStatement || liveSolo.problem.structuredStatement
+                  )}
+                  editorialSource={liveSolo.editorialSource}
+                  fontSize={fontSize}
+                  running={running}
+                  scanning={statementScanning}
+                  onFontSizeChange={setFontSize}
+                  onEditClick={() => {
+                    setStatementDraft(savedStmtRef.current);
+                    setEditingStatement(true);
+                  }}
+                  onScanClick={() => stmtScanInputRef.current?.click()}
+                  onRetryNotes={() => void retryNotes()}
+                  onRunExample={handleRunExample}
+                />
+              </>
             )}
           </section>
 
@@ -1891,6 +2134,15 @@ export function SoloWorkspace() {
                     solo={liveSolo}
                     soloContext={soloContext}
                     currentCode={cppCode}
+                    watchEnabled={watchEnabled}
+                    onToggleWatch={toggleWatch}
+                    liveReview={liveReview}
+                    reviewLoading={reviewLoading}
+                    onRunReviewNow={() => void triggerCodeReview(true)}
+                    visionNotes={visionNotes}
+                    visionScanning={visionScanning}
+                    onScanNotesFile={handleScanNotesFile}
+                    onClearVisionNotes={() => setVisionNotes("")}
                     onRefresh={fetchSolo}
                     onApplySolo={applySolo}
                     onHintSaved={handleHintSaved}

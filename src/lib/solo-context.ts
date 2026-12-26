@@ -60,6 +60,9 @@ export const soloContextSchema = z.object({
   gaveUp: z.boolean().optional(),
   editorial: soloEditorialBriefSchema.nullable().optional(),
   history: z.array(soloHistoryItemSchema).max(12).optional(),
+  runSummary: z.string().max(3000).optional(),
+  visionNotes: z.string().max(3000).optional(),
+  liveReview: z.string().max(800).optional(),
 });
 
 export type SoloContextInput = z.infer<typeof soloContextSchema>;

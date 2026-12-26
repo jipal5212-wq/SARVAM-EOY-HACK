@@ -111,6 +111,9 @@ export async function POST(req: NextRequest) {
       chatLang: parsed.data.chatLang,
       solved: activeGaveUp,
       voiceMode: isVoiceMode,
+      runSummary: ctx?.runSummary,
+      visionNotes: ctx?.visionNotes,
+      liveReview: ctx?.liveReview,
     },
     activeEditorial
   );

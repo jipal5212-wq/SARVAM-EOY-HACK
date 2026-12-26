@@ -38,6 +38,9 @@ export interface DostPromptContext {
   chatLang: ChatLang;
   solved: boolean;
   voiceMode?: boolean;
+  runSummary?: string;
+  visionNotes?: string;
+  liveReview?: string;
 }
 
 class NonRetryableError extends Error {
@@ -103,7 +106,18 @@ function buildAiDostSystemPrompt(ctx: DostPromptContext): string {
     `Minutes elapsed: ${Math.floor(ctx.elapsedMinutes)}`,
     `<user_statement>\n${statementBlock}\n</user_statement>`,
     `<user_code>\n${codeBlock}\n</user_code>`,
-  ].join("\n\n");
+    ctx.runSummary?.trim()
+      ? `<latest_test_run>\n${ctx.runSummary.trim().slice(0, 1800)}\n</latest_test_run>`
+      : "",
+    ctx.visionNotes?.trim()
+      ? `<vision_scanned_notes>\n${ctx.visionNotes.trim().slice(0, 1800)}\n</vision_scanned_notes>`
+      : "",
+    ctx.liveReview?.trim()
+      ? `<live_code_watch>\n${ctx.liveReview.trim().slice(0, 500)}\n</live_code_watch>`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 function buildHintSystemPrompt(ctx: DostPromptContext, level: 1 | 2 | 3): string {

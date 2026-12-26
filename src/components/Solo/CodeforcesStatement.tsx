@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy, ExternalLink, FileEdit, Play } from "lucide-react";
+import { Check, Copy, ExternalLink, FileEdit, Loader2, Play, ScanText } from "lucide-react";
 import { CfRichBlock } from "./CfRichText";
 import type { StructuredCfStatement } from "./soloTypes";
 
@@ -143,8 +143,10 @@ interface CodeforcesStatementProps {
   editorialSource?: "dataset" | "web_search" | "llm" | null;
   fontSize: number;
   running?: boolean;
+  scanning?: boolean;
   onFontSizeChange: (next: number) => void;
   onEditClick: () => void;
+  onScanClick?: () => void;
   onRetryNotes: () => void;
   onRunExample: (example: ParsedCfExample) => void;
 }
@@ -164,8 +166,10 @@ export function CodeforcesStatement({
   editorialSource,
   fontSize,
   running = false,
+  scanning = false,
   onFontSizeChange,
   onEditClick,
+  onScanClick,
   onRetryNotes,
   onRunExample,
 }: CodeforcesStatementProps) {
@@ -275,6 +279,23 @@ export function CodeforcesStatement({
             </button>
           </div>
 
+          {onScanClick && (
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={onScanClick}
+              title="Scan a screenshot or PDF of this problem using Sarvam Vision"
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:border-[var(--accent)]/60 disabled:opacity-50"
+            >
+              {scanning ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <ScanText className="h-3 w-3" />
+              )}
+              {scanning ? "Scanning…" : "Scan"}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onEditClick}
@@ -358,6 +379,21 @@ export function CodeforcesStatement({
                   <FileEdit className="h-3.5 w-3.5" />
                   Paste statement
                 </button>
+                {onScanClick && (
+                  <button
+                    type="button"
+                    disabled={scanning}
+                    onClick={onScanClick}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-4 py-2 text-xs font-medium text-[var(--accent)] disabled:opacity-50"
+                  >
+                    {scanning ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ScanText className="h-3.5 w-3.5" />
+                    )}
+                    {scanning ? "Scanning…" : "Scan screenshot / PDF"}
+                  </button>
+                )}
               </div>
             </div>
           ) : (

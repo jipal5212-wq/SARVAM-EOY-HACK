@@ -6,17 +6,22 @@ import {
   BookOpen,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   Flag,
   Lightbulb,
   Loader2,
   Lock,
   MessageSquare,
   Mic,
+  RefreshCw,
+  ScanText,
   Send,
   Square,
   Unlock,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import {
   base64AudioToBlobUrl,
@@ -31,6 +36,7 @@ import {
   formatClock,
   type SoloContextPayload,
   type SoloHint,
+  type SoloLiveReview,
   type SoloMessage,
   type SoloView,
 } from "./soloTypes";
@@ -39,6 +45,15 @@ interface SoloAiPanelProps {
   solo: SoloView;
   soloContext?: SoloContextPayload | null;
   currentCode: string;
+  watchEnabled?: boolean;
+  onToggleWatch?: () => void;
+  liveReview?: SoloLiveReview | null;
+  reviewLoading?: boolean;
+  onRunReviewNow?: () => void;
+  visionNotes?: string;
+  visionScanning?: boolean;
+  onScanNotesFile?: (file: File) => Promise<void>;
+  onClearVisionNotes?: () => void;
   onRefresh: () => Promise<void>;
   onApplySolo: (next: SoloView) => void;
   onHintSaved?: (hint: SoloHint) => void;
@@ -60,6 +75,15 @@ export function SoloAiPanel({
   solo,
   soloContext,
   currentCode,
+  watchEnabled = false,
+  onToggleWatch,
+  liveReview,
+  reviewLoading = false,
+  onRunReviewNow,
+  visionNotes,
+  visionScanning = false,
+  onScanNotesFile,
+  onClearVisionNotes,
   onRefresh,
   onApplySolo,
   onHintSaved,
@@ -86,6 +110,7 @@ export function SoloAiPanel({
   const speakAbortRef = useRef<AbortController | null>(null);
   const speakSeqRef = useRef(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const visionInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     try {
@@ -452,6 +477,27 @@ export function SoloAiPanel({
             </>
           )}
 
+          {onToggleWatch && solo.problem && (
+            <button
+              type="button"
+              onClick={onToggleWatch}
+              aria-pressed={watchEnabled}
+              title={
+                watchEnabled
+                  ? "Live code watch on — Simran reviews your code as you pause"
+                  : "Turn on live code watch"
+              }
+              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium transition ${
+                watchEnabled
+                  ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:text-[var(--text)]"
+              }`}
+            >
+              {watchEnabled ? <Eye className="h-2.5 w-2.5" /> : <EyeOff className="h-2.5 w-2.5" />}
+              Watch
+            </button>
+          )}
+
           {!solo.gaveUp && !solo.demoUnlocked && solo.problem && (
             <button
               type="button"
@@ -493,6 +539,49 @@ export function SoloAiPanel({
           </div>
         </div>
       </div>
+
+      {!liveVoiceOpen && watchEnabled && (reviewLoading || liveReview) && (
+        <div
+          className={`flex shrink-0 items-start justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5 text-[11px] ${
+            liveReview?.status === "bug"
+              ? "bg-[var(--danger-soft)] text-[var(--danger)]"
+              : liveReview?.status === "edge_case"
+                ? "bg-[var(--warn-soft)] text-[var(--warn)]"
+                : liveReview?.status === "ok"
+                  ? "bg-[var(--success-soft)] text-[var(--success)]"
+                  : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
+          }`}
+        >
+          <div className="min-w-0 flex-1">
+            {reviewLoading ? (
+              <span className="inline-flex items-center gap-1.5">
+                <Loader2 className="h-3 w-3 animate-spin" /> Checking your C++ code…
+              </span>
+            ) : liveReview ? (
+              <>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-wide">
+                    {liveReview.lineHint ? `${liveReview.lineHint}` : "Code watch"}
+                  </span>
+                  <span className="font-medium">{liveReview.headline}</span>
+                </div>
+                <p className="mt-0.5 text-[11px] opacity-90">{liveReview.detail}</p>
+              </>
+            ) : null}
+          </div>
+          {onRunReviewNow && !reviewLoading && (
+            <button
+              type="button"
+              onClick={onRunReviewNow}
+              aria-label="Re-check code now"
+              title="Re-check code now"
+              className="shrink-0 rounded p-0.5 opacity-80 hover:opacity-100"
+            >
+              <RefreshCw className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      )}
 
       {tab === "solution" && solo.gaveUp ? (
         <div className="flex-1 overflow-y-auto p-3.5">
@@ -745,6 +834,7 @@ export function SoloAiPanel({
           problemKey={solo.problem?.key}
           chatLang={chatLang}
           currentCode={currentCode}
+          liveReview={watchEnabled ? liveReview : null}
           extraDiscussBody={soloContext ? { soloContext } : undefined}
           onTurnComplete={(turn) => {
             if (onMessagesAppended && turn?.userMessage && turn?.assistantMessage) {
@@ -820,6 +910,25 @@ export function SoloAiPanel({
             </p>
           )}
 
+          {visionNotes && (
+            <div className="mx-2 mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] text-[var(--accent)]">
+              <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                <ScanText className="h-3 w-3 shrink-0" />
+                <span className="truncate">Vision scan attached ({visionNotes.length} chars)</span>
+              </span>
+              {onClearVisionNotes && (
+                <button
+                  type="button"
+                  onClick={onClearVisionNotes}
+                  aria-label="Remove Vision scan"
+                  className="shrink-0 opacity-80 hover:opacity-100"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
+
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -836,6 +945,35 @@ export function SoloAiPanel({
             >
               <Mic className="h-4 w-4" />
             </button>
+            {onScanNotesFile && (
+              <>
+                <input
+                  ref={visionInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/tiff,application/pdf"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (file) void onScanNotesFile(file);
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={visionScanning}
+                  onClick={() => visionInputRef.current?.click()}
+                  aria-label="Scan handwritten notes or screenshot with Sarvam Vision"
+                  title="Scan rough work, whiteboard, or code screenshot (Sarvam Vision)"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-muted)] transition hover:border-[var(--accent)]/50 hover:text-[var(--accent)] disabled:opacity-50"
+                >
+                  {visionScanning ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ScanText className="h-4 w-4" />
+                  )}
+                </button>
+              </>
+            )}
             <input
               type="text"
               value={draft}

@@ -30,6 +30,13 @@ interface VoiceTurnPayload {
   };
 }
 
+interface LiveReviewPill {
+  status: "ok" | "bug" | "edge_case" | "hint";
+  headline: string;
+  detail: string;
+  lineHint: string | null;
+}
+
 interface LiveVoiceOverlayProps {
   open: boolean;
   onClose: () => void;
@@ -39,6 +46,7 @@ interface LiveVoiceOverlayProps {
   problemKey?: string;
   chatLang: ChatLang;
   currentCode: string;
+  liveReview?: LiveReviewPill | null;
   extraDiscussBody?: Record<string, unknown>;
   onTurnComplete?: (turn?: VoiceTurnPayload) => Promise<void> | void;
 }
@@ -188,6 +196,7 @@ export function LiveVoiceOverlay({
   problemKey,
   chatLang,
   currentCode,
+  liveReview,
   extraDiscussBody,
   onTurnComplete,
 }: LiveVoiceOverlayProps) {
@@ -1084,6 +1093,26 @@ export function LiveVoiceOverlay({
           {formatCallDuration(callSeconds)}
         </span>
       </div>
+
+      {liveReview && (
+        <div
+          title={liveReview.detail}
+          className={`flex shrink-0 items-center gap-1.5 border-b border-[var(--border)] px-3 py-1 text-[10px] ${
+            liveReview.status === "bug"
+              ? "bg-[var(--danger-soft)] text-[var(--danger)]"
+              : liveReview.status === "edge_case"
+                ? "bg-[var(--warn-soft)] text-[var(--warn)]"
+                : liveReview.status === "ok"
+                  ? "bg-[var(--success-soft)] text-[var(--success)]"
+                  : "bg-[var(--accent-soft)] text-[var(--accent)]"
+          }`}
+        >
+          <span className="font-mono font-semibold uppercase">
+            {liveReview.lineHint ? `${liveReview.lineHint} ·` : "Watch ·"}
+          </span>
+          <span className="truncate font-medium">{liveReview.headline}</span>
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 overflow-y-auto px-4 py-2 text-center">
         <button
