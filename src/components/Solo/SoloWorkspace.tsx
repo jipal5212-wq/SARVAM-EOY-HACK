@@ -2134,6 +2134,7 @@ export function SoloWorkspace() {
                     solo={liveSolo}
                     soloContext={soloContext}
                     currentCode={cppCode}
+                    getLatestCode={() => latestCodeRef.current}
                     watchEnabled={watchEnabled}
                     onToggleWatch={toggleWatch}
                     liveReview={liveReview}

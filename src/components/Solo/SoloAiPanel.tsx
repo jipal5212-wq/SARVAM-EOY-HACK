@@ -45,6 +45,7 @@ interface SoloAiPanelProps {
   solo: SoloView;
   soloContext?: SoloContextPayload | null;
   currentCode: string;
+  getLatestCode?: () => string;
   watchEnabled?: boolean;
   onToggleWatch?: () => void;
   liveReview?: SoloLiveReview | null;
@@ -75,6 +76,7 @@ export function SoloAiPanel({
   solo,
   soloContext,
   currentCode,
+  getLatestCode,
   watchEnabled = false,
   onToggleWatch,
   liveReview,
@@ -153,7 +155,6 @@ export function SoloAiPanel({
 
   useEffect(() => {
     stopAudio();
-    setLiveVoiceOpen(false);
     setLocalHints([]);
     setHintError(null);
     setChatError(null);
@@ -162,6 +163,10 @@ export function SoloAiPanel({
       setTab((prev) => (prev === "solution" ? "hints" : prev));
     }
   }, [solo.gaveUp, solo.problem?.key, solo.startedAt]);
+
+  useEffect(() => {
+    setLiveVoiceOpen(false);
+  }, [solo.problem?.key, solo.startedAt]);
 
   useEffect(() => {
     if (solo.gaveUp) {
@@ -388,10 +393,7 @@ export function SoloAiPanel({
             type="button"
             role="tab"
             aria-selected={tab === "hints"}
-            onClick={() => {
-              setLiveVoiceOpen(false);
-              setTab("hints");
-            }}
+            onClick={() => setTab("hints")}
             className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
               tab === "hints"
                 ? "bg-[var(--surface-subtle)] text-[var(--accent)]"
@@ -434,10 +436,7 @@ export function SoloAiPanel({
               type="button"
               role="tab"
               aria-selected={tab === "solution"}
-              onClick={() => {
-                setLiveVoiceOpen(false);
-                setTab("solution");
-              }}
+              onClick={() => setTab("solution")}
               className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
                 tab === "solution"
                   ? "bg-[var(--surface-subtle)] text-[var(--success)]"
@@ -825,26 +824,6 @@ export function SoloAiPanel({
             </div>
           </div>
         </div>
-      ) : liveVoiceOpen ? (
-        <LiveVoiceOverlay
-          open={liveVoiceOpen}
-          onClose={() => setLiveVoiceOpen(false)}
-          discussUrl="/api/solo/discuss"
-          problemLabel={solo.problem?.key ?? "Solo"}
-          problemKey={solo.problem?.key}
-          chatLang={chatLang}
-          currentCode={currentCode}
-          liveReview={watchEnabled ? liveReview : null}
-          extraDiscussBody={soloContext ? { soloContext } : undefined}
-          onTurnStart={watchEnabled && onRunReviewNow ? onRunReviewNow : undefined}
-          onTurnComplete={(turn) => {
-            if (onMessagesAppended && turn?.userMessage && turn?.assistantMessage) {
-              onMessagesAppended(turn.userMessage, turn.assistantMessage);
-              return;
-            }
-            return onRefresh();
-          }}
-        />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
           <div ref={listRef} className="flex-1 divide-y divide-[var(--border)] overflow-y-auto px-3">
@@ -992,6 +971,31 @@ export function SoloAiPanel({
               {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
             </button>
           </form>
+        </div>
+      )}
+
+      {liveVoiceOpen && solo.discussUnlocked && (
+        <div className="fixed bottom-4 right-4 z-40 h-60 w-[320px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-xl">
+          <LiveVoiceOverlay
+            open={liveVoiceOpen}
+            onClose={() => setLiveVoiceOpen(false)}
+            discussUrl="/api/solo/discuss"
+            problemLabel={solo.problem?.key ?? "Solo"}
+            problemKey={solo.problem?.key}
+            chatLang={chatLang}
+            currentCode={currentCode}
+            getLatestCode={getLatestCode}
+            liveReview={watchEnabled ? liveReview : null}
+            extraDiscussBody={soloContext ? { soloContext } : undefined}
+            onTurnStart={watchEnabled && onRunReviewNow ? onRunReviewNow : undefined}
+            onTurnComplete={(turn) => {
+              if (onMessagesAppended && turn?.userMessage && turn?.assistantMessage) {
+                onMessagesAppended(turn.userMessage, turn.assistantMessage);
+                return;
+              }
+              return onRefresh();
+            }}
+          />
         </div>
       )}
     </div>

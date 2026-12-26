@@ -46,6 +46,7 @@ interface LiveVoiceOverlayProps {
   problemKey?: string;
   chatLang: ChatLang;
   currentCode: string;
+  getLatestCode?: () => string;
   liveReview?: LiveReviewPill | null;
   extraDiscussBody?: Record<string, unknown>;
   onTurnStart?: () => void;
@@ -197,6 +198,7 @@ export function LiveVoiceOverlay({
   problemKey,
   chatLang,
   currentCode,
+  getLatestCode,
   liveReview,
   extraDiscussBody,
   onTurnStart,
@@ -253,6 +255,7 @@ export function LiveVoiceOverlay({
 
   const chatLangRef = useRef(chatLang);
   const currentCodeRef = useRef(currentCode);
+  const getLatestCodeRef = useRef(getLatestCode);
   const extraBodyRef = useRef(extraDiscussBody);
   const onTurnStartRef = useRef(onTurnStart);
   const onTurnCompleteRef = useRef(onTurnComplete);
@@ -262,6 +265,7 @@ export function LiveVoiceOverlay({
 
   chatLangRef.current = chatLang;
   currentCodeRef.current = currentCode;
+  getLatestCodeRef.current = getLatestCode;
   extraBodyRef.current = extraDiscussBody;
   onTurnStartRef.current = onTurnStart;
   onTurnCompleteRef.current = onTurnComplete;
@@ -547,6 +551,9 @@ export function LiveVoiceOverlay({
         onTurnStartRef.current();
       }
 
+      const liveCode = getLatestCodeRef.current
+        ? getLatestCodeRef.current()
+        : currentCodeRef.current;
       const extra = extraBodyRef.current ?? {};
       const voiceBody: Record<string, unknown> = {
         mode: spaceCodeRef.current ? "space" : "solo",
@@ -554,7 +561,7 @@ export function LiveVoiceOverlay({
         ...(extra.soloContext ? { soloContext: extra.soloContext } : {}),
         content: transcript,
         chatLang: chatLangRef.current,
-        currentCode: currentCodeRef.current,
+        currentCode: liveCode,
         problemKey: problemKeyRef.current,
       };
 
@@ -978,11 +985,7 @@ export function LiveVoiceOverlay({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        cleanup();
-        onClose();
-      } else if (e.key.toLowerCase() === "m" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (e.key.toLowerCase() === "m" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag !== "INPUT" && tag !== "TEXTAREA") {
           e.preventDefault();
@@ -992,7 +995,7 @@ export function LiveVoiceOverlay({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [cleanup, onClose, open, toggleMute]);
+  }, [open, toggleMute]);
 
   const handleOrbClick = () => {
     unlockVoiceAudio();
@@ -1094,6 +1097,9 @@ export function LiveVoiceOverlay({
           </span>
           <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[9px] uppercase text-[var(--text-muted)]">
             {vadEngine === "silero" ? "Silero" : "Auto"}
+          </span>
+          <span className="hidden font-mono text-[9px] text-[var(--text-soft)] sm:inline">
+            {Math.max(1, currentCode.split(/\r?\n/).length)}L
           </span>
         </div>
         <span className="shrink-0 font-mono tabular-nums text-[var(--text-muted)]">
@@ -1249,7 +1255,8 @@ export function LiveVoiceOverlay({
             cleanup();
             onClose();
           }}
-          aria-label="End voice chat (Esc)"
+          aria-label="End voice chat"
+          title="Close voice agent"
           className="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger)] hover:text-white"
         >
           <PhoneOff className="h-3.5 w-3.5" /> End
