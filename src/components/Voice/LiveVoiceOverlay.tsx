@@ -216,6 +216,8 @@ export function LiveVoiceOverlay({
   const [level, setLevel] = useState(0);
   const [micActive, setMicActive] = useState(false);
   const [lastClipSec, setLastClipSec] = useState<number | null>(null);
+  const [boxSize, setBoxSize] = useState({ w: 320, h: 240 });
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const lastLevelPaintRef = useRef(0);
 
   const phaseRef = useRef<VoicePhase>("connecting");
@@ -1022,7 +1024,33 @@ export function LiveVoiceOverlay({
     }
   };
 
+  useEffect(() => {
+    if (!open || !rootRef.current) return;
+    const el = rootRef.current;
+    const update = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        setBoxSize({ w: Math.round(r.width), h: Math.round(r.height) });
+      }
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open]);
+
   if (!open) return null;
+
+  const isTiny = boxSize.h < 170 || boxSize.w < 235;
+  const isNarrow = boxSize.w < 260;
+  const isLarge = boxSize.h >= 320 && boxSize.w >= 360;
+  const orbOuterPx = Math.max(
+    44,
+    Math.min(160, Math.floor(Math.min(boxSize.w - 40, boxSize.h - (isTiny ? 78 : isLarge ? 168 : 128))))
+  );
+  const orbInnerPx = Math.max(36, orbOuterPx - (isTiny ? 8 : 14));
+  const iconPx = Math.max(14, Math.min(30, Math.round(orbInnerPx * 0.3)));
 
   const orbScale =
     phase === "speaking"
@@ -1075,12 +1103,13 @@ export function LiveVoiceOverlay({
 
   return (
     <div
+      ref={rootRef}
       role="status"
       aria-live="polite"
       className="flex h-full min-h-0 flex-col bg-[var(--surface)]"
     >
-      <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-3 py-1.5 text-[11px]">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-2.5 py-1 text-[10px]">
+        <div className="flex min-w-0 items-center gap-1.5">
           <span
             className={`h-2 w-2 shrink-0 rounded-full ${
               phase === "error"
@@ -1093,24 +1122,28 @@ export function LiveVoiceOverlay({
             }`}
           />
           <span className="truncate font-medium text-[var(--text)]">
-            {statusText} · {problemLabel}
+            {isTiny ? statusText : `${statusText} · ${problemLabel}`}
           </span>
-          <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[9px] uppercase text-[var(--text-muted)]">
-            {vadEngine === "silero" ? "Silero" : "Auto"}
-          </span>
-          <span className="hidden font-mono text-[9px] text-[var(--text-soft)] sm:inline">
-            {Math.max(1, currentCode.split(/\r?\n/).length)}L
-          </span>
+          {!isNarrow && (
+            <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[9px] uppercase text-[var(--text-muted)]">
+              {vadEngine === "silero" ? "Silero" : "Auto"}
+            </span>
+          )}
+          {!isNarrow && (
+            <span className="font-mono text-[9px] text-[var(--text-soft)]">
+              {Math.max(1, currentCode.split(/\r?\n/).length)}L
+            </span>
+          )}
         </div>
-        <span className="shrink-0 font-mono tabular-nums text-[var(--text-muted)]">
+        <span className="shrink-0 pl-1.5 font-mono tabular-nums text-[var(--text-muted)]">
           {formatCallDuration(callSeconds)}
         </span>
       </div>
 
-      {liveReview && (
+      {liveReview && !isTiny && (
         <div
           title={liveReview.detail}
-          className={`flex shrink-0 items-center gap-1.5 border-b border-[var(--border)] px-3 py-1 text-[10px] ${
+          className={`flex shrink-0 items-center gap-1.5 border-b border-[var(--border)] px-2.5 py-1 text-[10px] ${
             liveReview.status === "bug"
               ? "bg-[var(--danger-soft)] text-[var(--danger)]"
               : liveReview.status === "edge_case"
@@ -1127,10 +1160,15 @@ export function LiveVoiceOverlay({
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 overflow-y-auto px-4 py-2 text-center">
+      <div
+        className={`flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto text-center ${
+          isTiny ? "gap-1 px-2 py-1" : "gap-2 px-3 py-2"
+        }`}
+      >
         <button
           type="button"
           onClick={handleOrbClick}
+          style={{ width: `${orbOuterPx}px`, height: `${orbOuterPx}px` }}
           aria-label={
             phase === "speaking"
               ? "Interrupt and speak"
@@ -1140,31 +1178,51 @@ export function LiveVoiceOverlay({
                   ? "Unmute microphone"
                   : "Voice chat orb"
           }
-          className="relative flex h-24 w-24 shrink-0 items-center justify-center rounded-full sm:h-28 sm:w-28"
+          className="relative flex shrink-0 items-center justify-center rounded-full"
         >
           {(phase === "listening" && hearingSpeech) || phase === "speaking" ? (
             <span
-              className="absolute inset-1 rounded-full bg-[var(--accent)]/20 transition-transform duration-150"
+              className="absolute inset-0.5 rounded-full bg-[var(--accent)]/20 transition-transform duration-150"
               style={{ transform: `scale(${orbScale + 0.14})` }}
             />
           ) : null}
           <span
-            className={`relative flex h-20 w-20 items-center justify-center rounded-full shadow-sm transition-transform duration-150 sm:h-24 sm:w-24 ${orbBg}`}
-            style={{ transform: `scale(${orbScale})` }}
+            className={`relative flex items-center justify-center rounded-full shadow-sm transition-transform duration-150 ${orbBg}`}
+            style={{
+              width: `${orbInnerPx}px`,
+              height: `${orbInnerPx}px`,
+              transform: `scale(${orbScale})`,
+            }}
           >
             {phase === "connecting" && (
-              <Loader2 className="h-6 w-6 animate-spin text-[var(--accent-ink)]" />
+              <Loader2
+                style={{ width: `${iconPx}px`, height: `${iconPx}px` }}
+                className="animate-spin text-[var(--accent-ink)]"
+              />
             )}
             {phase === "thinking" && (
-              <Loader2 className="h-6 w-6 animate-spin text-[var(--accent)]" />
+              <Loader2
+                style={{ width: `${iconPx}px`, height: `${iconPx}px` }}
+                className="animate-spin text-[var(--accent)]"
+              />
             )}
-            {phase === "muted" && <MicOff className="h-6 w-6 text-[var(--text-muted)]" />}
-            {phase === "error" && <RotateCcw className="h-6 w-6 text-white" />}
+            {phase === "muted" && (
+              <MicOff
+                style={{ width: `${iconPx}px`, height: `${iconPx}px` }}
+                className="text-[var(--text-muted)]"
+              />
+            )}
+            {phase === "error" && (
+              <RotateCcw
+                style={{ width: `${iconPx}px`, height: `${iconPx}px` }}
+                className="text-white"
+              />
+            )}
           </span>
         </button>
 
-        {phase !== "connecting" && phase !== "error" && !muted && (
-          <div className="flex h-4 items-center gap-1" aria-hidden="true">
+        {!isTiny && phase !== "connecting" && phase !== "error" && !muted && (
+          <div className="flex h-4 shrink-0 items-center gap-1" aria-hidden="true">
             {[0.45, 0.85, 1.0, 0.75, 0.5].map((w, i) => {
               const barHeight = Math.max(
                 4,
@@ -1188,36 +1246,46 @@ export function LiveVoiceOverlay({
         )}
 
         {errorMsg ? (
-          <p role="alert" className="max-w-xs text-xs text-[var(--danger)]">
+          <p role="alert" className={`${isTiny ? "text-[10px]" : "text-xs"} max-w-full text-[var(--danger)]`}>
             {errorMsg}
           </p>
-        ) : cleanCaption ? (
-          <p className="line-clamp-2 max-w-sm text-xs leading-relaxed text-[var(--text-muted)]">
+        ) : !isTiny && cleanCaption ? (
+          <p
+            className={`${
+              isLarge ? "line-clamp-6 max-w-md text-sm" : "line-clamp-2 max-w-sm text-xs"
+            } leading-relaxed text-[var(--text-muted)]`}
+          >
             {cleanCaption}
           </p>
-        ) : (
-          <p className="text-xs text-[var(--text-muted)]">
+        ) : !isTiny ? (
+          <p className={`${isLarge ? "text-sm" : "text-xs"} text-[var(--text-muted)]`}>
             {phase === "listening"
               ? "Speak normally — Silero detects pauses & interrupts cleanly."
               : phase === "speaking"
                 ? "Speak or tap the orb to interrupt."
                 : "Streaming Sarvam-105B + Bulbul v4 Flash."}
           </p>
-        )}
+        ) : null}
       </div>
 
-      <div className="flex shrink-0 items-center justify-center gap-2 border-t border-[var(--border)] px-3 py-2">
+      <div
+        className={`flex shrink-0 items-center justify-center border-t border-[var(--border)] ${
+          isTiny ? "gap-1.5 px-2 py-1" : "gap-2 px-3 py-2"
+        }`}
+      >
         <button
           type="button"
           onClick={toggleMute}
           aria-label={muted ? "Unmute microphone (M)" : "Mute microphone (M)"}
-          className={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition ${
+          className={`inline-flex shrink-0 items-center justify-center rounded-full border transition ${
+            isTiny ? "h-6 w-6" : "h-8 w-8"
+          } ${
             muted
               ? "border-[var(--danger)]/40 bg-[var(--danger-soft)] text-[var(--danger)]"
               : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text)] hover:bg-[var(--accent-soft)]"
           }`}
         >
-          {muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+          {muted ? <MicOff className="h-3 w-3" /> : <Mic className="h-3 w-3" />}
         </button>
 
         {phase === "listening" && hearingSpeech && (
@@ -1233,9 +1301,11 @@ export function LiveVoiceOverlay({
               }
             }}
             aria-label="Send now"
-            className="ed-btn-accent inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-medium"
+            className={`ed-btn-accent inline-flex items-center gap-1 rounded-full font-medium ${
+              isTiny ? "h-6 px-2 text-[10px]" : "h-8 px-3 text-xs"
+            }`}
           >
-            <ArrowUp className="h-3.5 w-3.5" /> Send
+            <ArrowUp className="h-3 w-3" /> Send
           </button>
         )}
 
@@ -1243,9 +1313,11 @@ export function LiveVoiceOverlay({
           <button
             type="button"
             onClick={() => void startSession()}
-            className="ed-btn-accent inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-medium"
+            className={`ed-btn-accent inline-flex items-center gap-1 rounded-full font-medium ${
+              isTiny ? "h-6 px-2 text-[10px]" : "h-8 px-3 text-xs"
+            }`}
           >
-            <RotateCcw className="h-3.5 w-3.5" /> Retry
+            <RotateCcw className="h-3 w-3" /> Retry
           </button>
         )}
 
@@ -1257,9 +1329,11 @@ export function LiveVoiceOverlay({
           }}
           aria-label="End voice chat"
           title="Close voice agent"
-          className="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger)] hover:text-white"
+          className={`inline-flex items-center gap-1 rounded-full border border-[var(--danger)]/40 bg-[var(--danger-soft)] font-medium text-[var(--danger)] hover:bg-[var(--danger)] hover:text-white ${
+            isTiny ? "h-6 px-2 text-[10px]" : "h-8 px-3 text-xs"
+          }`}
         >
-          <PhoneOff className="h-3.5 w-3.5" /> End
+          <PhoneOff className="h-3 w-3" /> End
         </button>
       </div>
     </div>

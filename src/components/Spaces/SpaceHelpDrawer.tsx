@@ -15,6 +15,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { CfRichBlock } from "@/components/Solo/CfRichText";
+import { FloatingVoiceWindow } from "@/components/Voice/FloatingVoiceWindow";
 import {
   base64AudioToBlobUrl,
   getSharedAudio,
@@ -108,15 +109,14 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
   useEffect(() => {
     if (discussMode === "peer") {
       stopAudio();
-      setLiveVoiceOpen(false);
     }
   }, [discussMode]);
 
   useEffect(() => {
-    if (tab === "discuss" && !liveVoiceOpen && listRef.current) {
+    if (tab === "discuss" && listRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
-  }, [space.aiMessages.length, space.peerMessages.length, discussMode, tab, liveVoiceOpen, sending]);
+  }, [space.aiMessages.length, space.peerMessages.length, discussMode, tab, sending]);
 
   useEffect(() => {
     return () => {
@@ -465,19 +465,6 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
             </p>
           </div>
         </div>
-      ) : liveVoiceOpen && discussMode === "ai" ? (
-        <LiveVoiceOverlay
-          open={liveVoiceOpen}
-          onClose={() => setLiveVoiceOpen(false)}
-          discussUrl={`/api/spaces/${space.code}/discuss`}
-          spaceCode={space.code}
-          problemLabel={space.problem?.key ?? space.name}
-          problemKey={space.problem?.key}
-          chatLang={chatLang}
-          currentCode={currentCode}
-          extraDiscussBody={{ mode: "ai" }}
-          onTurnComplete={onSpaceRefresh}
-        />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
           <div ref={listRef} className="flex-1 divide-y divide-[var(--border)] overflow-y-auto px-3">
@@ -583,6 +570,23 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
             </button>
           </form>
         </div>
+      )}
+
+      {liveVoiceOpen && space.discussUnlocked && (
+        <FloatingVoiceWindow title="Codi · Live Voice">
+          <LiveVoiceOverlay
+            open={liveVoiceOpen}
+            onClose={() => setLiveVoiceOpen(false)}
+            discussUrl={`/api/spaces/${space.code}/discuss`}
+            spaceCode={space.code}
+            problemLabel={space.problem?.key ?? space.name}
+            problemKey={space.problem?.key}
+            chatLang={chatLang}
+            currentCode={currentCode}
+            extraDiscussBody={{ mode: "ai" }}
+            onTurnComplete={onSpaceRefresh}
+          />
+        </FloatingVoiceWindow>
       )}
     </div>
   );

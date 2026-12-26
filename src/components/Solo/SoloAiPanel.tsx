@@ -23,6 +23,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { FloatingVoiceWindow } from "@/components/Voice/FloatingVoiceWindow";
 import {
   base64AudioToBlobUrl,
   getSharedAudio,
@@ -975,7 +976,7 @@ export function SoloAiPanel({
       )}
 
       {liveVoiceOpen && solo.discussUnlocked && (
-        <div className="fixed bottom-4 right-4 z-40 h-60 w-[320px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-xl">
+        <FloatingVoiceWindow title="Codi · Live Voice">
           <LiveVoiceOverlay
             open={liveVoiceOpen}
             onClose={() => setLiveVoiceOpen(false)}
@@ -996,7 +997,7 @@ export function SoloAiPanel({
               return onRefresh();
             }}
           />
-        </div>
+        </FloatingVoiceWindow>
       )}
     </div>
   );
