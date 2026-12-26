@@ -559,7 +559,20 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
             </div>
           </div>
 
-          <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+          {liveVoiceOpen ? (
+            <LiveVoiceOverlay
+              open={liveVoiceOpen}
+              onClose={() => setLiveVoiceOpen(false)}
+              discussUrl="/api/solo/discuss"
+              problemLabel={solo.problem?.key ?? "Solo"}
+              chatLang={chatLang}
+              onChatLangChange={setChatLang}
+              currentCode={currentCode}
+              onTurnComplete={onRefresh}
+            />
+          ) : (
+            <>
+              <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
             {solo.messages.length === 0 ? (
               <p className="py-6 text-center text-xs text-[var(--text-muted)]">
                 Click the mic to talk through your idea in Hinglish, Hindi, or English—or type below.
@@ -662,18 +675,10 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
               <Send className="h-3.5 w-3.5" />
             </button>
           </form>
+            </>
+          )}
         </div>
       )}
-      <LiveVoiceOverlay
-        open={liveVoiceOpen}
-        onClose={() => setLiveVoiceOpen(false)}
-        discussUrl="/api/solo/discuss"
-        problemLabel={solo.problem?.key ?? "Solo"}
-        chatLang={chatLang}
-        onChatLangChange={setChatLang}
-        currentCode={currentCode}
-        onTurnComplete={onRefresh}
-      />
     </div>
   );
 }

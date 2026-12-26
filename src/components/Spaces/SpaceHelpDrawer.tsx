@@ -381,7 +381,21 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
             )}
           </div>
 
-          <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+          {liveVoiceOpen && discussMode === "ai" ? (
+            <LiveVoiceOverlay
+              open={liveVoiceOpen}
+              onClose={() => setLiveVoiceOpen(false)}
+              discussUrl={`/api/spaces/${space.code}/discuss`}
+              problemLabel={space.problem?.key ?? space.name}
+              chatLang={chatLang}
+              onChatLangChange={setChatLang}
+              currentCode={currentCode}
+              extraDiscussBody={{ mode: "ai" }}
+              onTurnComplete={onSpaceRefresh}
+            />
+          ) : (
+            <>
+              <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
             {activeMessages.length === 0 ? (
               <p className="py-5 text-center text-xs text-[var(--text-muted)]">
                 {discussMode === "ai"
@@ -479,19 +493,10 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
               <Send className="h-3.5 w-3.5" />
             </button>
           </form>
+            </>
+          )}
         </div>
       )}
-      <LiveVoiceOverlay
-        open={liveVoiceOpen}
-        onClose={() => setLiveVoiceOpen(false)}
-        discussUrl={`/api/spaces/${space.code}/discuss`}
-        problemLabel={space.problem?.key ?? space.name}
-        chatLang={chatLang}
-        onChatLangChange={setChatLang}
-        currentCode={currentCode}
-        extraDiscussBody={{ mode: "ai" }}
-        onTurnComplete={onSpaceRefresh}
-      />
     </div>
   );
 }

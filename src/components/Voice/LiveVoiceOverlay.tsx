@@ -421,6 +421,12 @@ export function LiveVoiceOverlay({
     setHearingSpeech(false);
     setPhaseSync("connecting");
 
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setErrorMsg("Microphone API unavailable. Open this site over HTTPS or localhost.");
+      setPhaseSync("error");
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -638,15 +644,55 @@ export function LiveVoiceOverlay({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col justify-between bg-[var(--bg)]/95 p-6 text-[var(--text)] backdrop-blur-md"
-      role="dialog"
-      aria-modal="true"
+      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto bg-[var(--surface)] px-4 py-3 text-[var(--text)] sm:flex-row sm:gap-7 sm:px-6"
+      role="region"
       aria-label="Live Voice chat with Sarvam Dost"
     >
-      <div className="mx-auto flex w-full max-w-2xl items-center justify-between">
-        <div className="flex items-center gap-2.5">
+      <button
+        type="button"
+        onClick={handleOrbTap}
+        aria-label={phase === "speaking" ? "Interrupt and listen" : "Voice assistant bubble"}
+        className="relative flex h-36 w-36 shrink-0 cursor-pointer items-center justify-center rounded-full focus:outline-none sm:h-40 sm:w-40"
+      >
+        <div
+          ref={ringRef}
+          className={`pointer-events-none absolute inset-0 rounded-full border-2 border-[var(--accent)]/45 transition-colors ${
+            phase === "listening" && hearingSpeech ? "fcp-ring-pulse" : ""
+          }`}
+          style={{ opacity: 0.2 }}
+        />
+        <div
+          ref={orbScaleRef}
+          className="flex h-28 w-28 items-center justify-center sm:h-32 sm:w-32"
+        >
+          <div
+            className={`relative h-full w-full ${
+              phase === "thinking"
+                ? "fcp-orb-spin rounded-full"
+                : phase === "muted" || phase === "error"
+                  ? "rounded-full"
+                  : "fcp-orb-morph"
+            }`}
+            style={{
+              background: orbGradient,
+              boxShadow:
+                phase === "muted" || phase === "error"
+                  ? "none"
+                  : "0 14px 36px -10px rgba(201, 100, 66, 0.45), inset 0 -12px 24px rgba(45, 20, 12, 0.28)",
+            }}
+          >
+            <div
+              className="pointer-events-none absolute left-[18%] top-[16%] h-[34%] w-[42%] rounded-full opacity-55 blur-lg"
+              style={{ background: "rgba(255, 248, 242, 0.85)" }}
+            />
+          </div>
+        </div>
+      </button>
+
+      <div className="flex min-w-0 max-w-sm flex-1 flex-col items-center gap-2.5 text-center sm:items-start sm:text-left">
+        <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
           <span
-            className={`h-2.5 w-2.5 rounded-full ${
+            className={`h-2 w-2 rounded-full ${
               phase === "listening" || phase === "speaking"
                 ? "bg-[var(--accent)]"
                 : phase === "thinking"
@@ -654,109 +700,62 @@ export function LiveVoiceOverlay({
                   : "bg-[var(--text-soft)]"
             }`}
           />
-          <span className="font-mono text-xs uppercase tracking-[0.14em] text-[var(--text-muted)]">
-            Live Voice · {problemLabel}
-          </span>
-        </div>
-
-        <select
-          value={chatLang}
-          onChange={(e) => onChatLangChange(e.target.value as ChatLang)}
-          aria-label="Voice language"
-          className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--text)] outline-none"
-        >
-          <option value="hinglish">Hinglish</option>
-          <option value="hindi">Hindi</option>
-          <option value="english">English</option>
-        </select>
-      </div>
-
-      <div className="mx-auto flex w-full max-w-xl flex-1 flex-col items-center justify-center gap-8">
-        <button
-          type="button"
-          onClick={handleOrbTap}
-          aria-label={phase === "speaking" ? "Interrupt and listen" : "Voice assistant bubble"}
-          className="relative flex h-64 w-64 cursor-pointer items-center justify-center rounded-full focus:outline-none sm:h-72 sm:w-72"
-        >
-          <div
-            ref={ringRef}
-            className={`pointer-events-none absolute inset-0 rounded-full border-2 border-[var(--accent)]/40 transition-colors ${
-              phase === "listening" && hearingSpeech ? "fcp-ring-pulse" : ""
-            }`}
-            style={{ opacity: 0.2 }}
-          />
-          <div
-            ref={orbScaleRef}
-            className="flex h-52 w-52 items-center justify-center transition-[box-shadow] duration-200 sm:h-60 sm:w-60"
+          <span className="text-xs font-semibold text-[var(--text)]">{statusLabel}</span>
+          <select
+            value={chatLang}
+            onChange={(e) => onChatLangChange(e.target.value as ChatLang)}
+            aria-label="Voice language"
+            className="rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--text)] outline-none"
           >
-            <div
-              className={`relative h-full w-full ${
-                phase === "thinking"
-                  ? "fcp-orb-spin rounded-full"
-                  : phase === "muted" || phase === "error"
-                    ? "rounded-full"
-                    : "fcp-orb-morph"
-              }`}
-              style={{
-                background: orbGradient,
-                boxShadow:
-                  phase === "muted" || phase === "error"
-                    ? "none"
-                    : "0 20px 60px -15px rgba(201, 100, 66, 0.45), inset 0 -18px 36px rgba(45, 20, 12, 0.28)",
-              }}
-            >
-              <div
-                className="pointer-events-none absolute left-[18%] top-[16%] h-[34%] w-[42%] rounded-full opacity-55 blur-xl"
-                style={{ background: "rgba(255, 248, 242, 0.85)" }}
-              />
-            </div>
-          </div>
-        </button>
-
-        <div className="w-full space-y-2 text-center">
-          <p className="text-sm font-medium tracking-tight text-[var(--text)]">{statusLabel}</p>
-          {errorMsg ? (
-            <p className="mx-auto max-w-md rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3.5 py-2 text-xs text-[var(--danger)]">
-              {errorMsg}
-            </p>
-          ) : (
-            <p className="mx-auto min-h-[2.75rem] max-w-lg text-sm leading-relaxed text-[var(--text-muted)]">
-              {displayCaption
-                ? displayCaption.replace(/\$\$+|\$/g, "").slice(0, 180) +
-                  (displayCaption.length > 180 ? "…" : "")
-                : "Ask about your approach, edge cases, or why your logic fails in Hinglish, Hindi, or English."}
-            </p>
-          )}
+            <option value="hinglish">Hinglish</option>
+            <option value="hindi">Hindi</option>
+            <option value="english">English</option>
+          </select>
         </div>
-      </div>
 
-      <div className="mx-auto flex w-full max-w-md flex-col items-center gap-3">
-        <div className="flex items-center gap-5">
+        {errorMsg ? (
+          <p className="w-full rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-1.5 text-xs text-[var(--danger)]">
+            {errorMsg}
+          </p>
+        ) : (
+          <p className="line-clamp-3 min-h-[2.5rem] w-full text-xs leading-relaxed text-[var(--text-muted)]">
+            {displayCaption
+              ? displayCaption.replace(/\$\$+|\$/g, "").slice(0, 180) +
+                (displayCaption.length > 180 ? "…" : "")
+              : `Talking live on ${problemLabel}. Just speak — interrupt anytime while Sarvam replies.`}
+          </p>
+        )}
+
+        <div className="flex items-center gap-2.5 pt-0.5">
           <button
             type="button"
             onClick={handleToggleMute}
             aria-label={muted ? "Unmute microphone" : "Mute microphone"}
-            className={`inline-flex h-14 w-14 items-center justify-center rounded-full border transition ${
+            title={muted ? "Unmute mic" : "Mute mic"}
+            className={`inline-flex h-10 w-10 items-center justify-center rounded-full border transition ${
               muted
                 ? "border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]"
-                : "border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] hover:border-[var(--accent)]"
+                : "border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--text)] hover:border-[var(--accent)]"
             }`}
           >
-            {muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+            {muted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
           </button>
 
           <button
             type="button"
             onClick={handleClose}
             aria-label="End live voice chat"
-            className="inline-flex h-14 w-14 items-center justify-center rounded-full bg-[var(--danger)] text-white transition hover:opacity-90"
+            title="End live voice chat"
+            className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[var(--danger)] px-3.5 text-xs font-medium text-white transition hover:opacity-90"
           >
-            <PhoneOff className="h-5 w-5" />
+            <PhoneOff className="h-3.5 w-3.5" />
+            End
           </button>
+
+          <span className="hidden font-mono text-[10px] text-[var(--text-soft)] md:inline">
+            Duplex · Saaras + Bulbul
+          </span>
         </div>
-        <p className="font-mono text-[11px] text-[var(--text-soft)]">
-          Full-duplex · Sarvam Saaras v4 · 105B · Bulbul v3
-        </p>
       </div>
     </div>
   );
