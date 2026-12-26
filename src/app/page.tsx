@@ -197,7 +197,7 @@ if (!same && !inv) {
                           <Mic className="h-3 w-3" />
                         </span>
                         <p className="min-w-0 truncate text-[11px] text-[var(--text-muted)]">
-                          <span className="font-medium text-[var(--text)]">Sarvam Dost:</span>{" "}
+                          <span className="font-medium text-[var(--text)]">Sarvam Tutor:</span>{" "}
                           Notice what happens to <span className="italic font-serif">a[i] == b[i]</span> after each flip?
                         </p>
                       </div>

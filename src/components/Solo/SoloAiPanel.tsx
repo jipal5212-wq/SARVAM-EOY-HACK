@@ -864,7 +864,7 @@ export function SoloAiPanel({
                       }
                     >
                       {msg.role === "assistant"
-                        ? "Sarvam Dost"
+                        ? "Sarvam Tutor"
                         : `You${msg.source === "voice" ? " · voice" : ""}`}
                     </span>
                     {msg.role === "assistant" && (
@@ -897,7 +897,7 @@ export function SoloAiPanel({
             {sending && (
               <div className="flex items-center gap-2 py-2.5 text-xs text-[var(--text-muted)]">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                Sarvam Dost is thinking…
+                Sarvam Tutor is thinking…
               </div>
             )}
           </div>
@@ -979,7 +979,7 @@ export function SoloAiPanel({
               type="text"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              aria-label="Message Sarvam Dost"
+              aria-label="Message Sarvam Tutor"
               placeholder="Explain your approach or ask where it fails…"
               className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1.5 text-sm text-[var(--text)] placeholder:text-[var(--text-soft)]"
             />

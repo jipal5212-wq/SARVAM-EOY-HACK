@@ -37,6 +37,6 @@ export async function POST(req: NextRequest) {
   }
 
   const res = NextResponse.json({ space: toSpaceView(result.space, actorId) });
-  if (isNew) attachGuestCookie(res, guestId);
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

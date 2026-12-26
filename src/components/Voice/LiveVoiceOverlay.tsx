@@ -575,7 +575,7 @@ export function LiveVoiceOverlay({
 
       if (!streamRes.ok || !streamRes.body) {
         const errData = (await streamRes.json().catch(() => ({}))) as { error?: string };
-        setErrorMsg(errData.error || "Sarvam Dost could not reply right now.");
+        setErrorMsg(errData.error || "Sarvam Tutor could not reply right now.");
         enterListening();
         return;
       }
