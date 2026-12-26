@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { attachGuestCookie, resolveSpaceActor } from "@/lib/guest";
 import {
-  getSpaceByCode,
   MAX_SPACE_DURATION_MINUTES,
   MIN_SPACE_DURATION_MINUTES,
   setSpaceDuration,
@@ -19,16 +18,6 @@ export async function PATCH(
 ) {
   const { actorId, guestId, isNew } = await resolveSpaceActor(req);
   const { code } = await context.params;
-  const existing = await getSpaceByCode(code);
-  if (!existing) {
-    return NextResponse.json({ error: "Space not found." }, { status: 404 });
-  }
-  if (existing.ownerUserId !== actorId) {
-    return NextResponse.json(
-      { error: "Only the space creator can change the timer duration." },
-      { status: 403 }
-    );
-  }
 
   let body: unknown;
   try {
@@ -44,11 +33,13 @@ export async function PATCH(
     );
   }
 
-  const updated = await setSpaceDuration(existing.code, parsed.data.durationMinutes);
-  if (!updated) {
-    return NextResponse.json({ error: "Space not found." }, { status: 404 });
+  const result = await setSpaceDuration(code, actorId, parsed.data.durationMinutes);
+  if (!result.ok) {
+    const errRes = NextResponse.json({ error: result.error }, { status: result.status });
+    if (isNew) attachGuestCookie(errRes, guestId, req);
+    return errRes;
   }
-  const res = NextResponse.json({ space: toSpaceView(updated, actorId) });
-  if (isNew) attachGuestCookie(res, guestId);
+  const res = NextResponse.json({ space: toSpaceView(result.space, actorId) });
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

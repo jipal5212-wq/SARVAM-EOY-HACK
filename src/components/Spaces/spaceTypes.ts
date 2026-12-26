@@ -39,6 +39,7 @@ export interface SpaceHint {
   id: string;
   userId: string;
   level: 1 | 2 | 3;
+  lang?: ChatLang;
   content: string;
   createdAt: string;
 }
@@ -111,6 +112,7 @@ export interface SpaceView {
   aiMessages: SpaceMessage[];
   peerMessages: SpaceMessage[];
   reactions: SpaceReaction[];
+  revision?: number;
   updatedAt: string;
 }
 

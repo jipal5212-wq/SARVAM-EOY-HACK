@@ -9,41 +9,57 @@ const AGENT_NAME = "fcp-editorial-researcher";
 const DATA_DIR = getDataDir();
 const AGENT_FILE = path.join(DATA_DIR, "managed-agent.json");
 const CACHE_FILE = path.join(DATA_DIR, "web-editorial-cache.json");
+const NEGATIVE_CACHE_TTL_MS = 60 * 60 * 1000;
 
 const memCache = new Map<string, string>();
-let diskCacheLoaded = false;
+const missCache = new Map<string, number>();
+let diskCachePromise: Promise<void> | null = null;
+let writeChain: Promise<unknown> = Promise.resolve();
+let clientInstance: SarvamManagedAgents | null = null;
+let cachedAgentKey: string | null = null;
 let cachedAgentId: string | null = null;
 let agentInitPromise: Promise<string> | null = null;
 
-async function ensureDiskCache(): Promise<void> {
-  if (diskCacheLoaded) return;
-  diskCacheLoaded = true;
-  try {
-    const raw = await fs.readFile(CACHE_FILE, "utf8");
-    const parsed = JSON.parse(raw) as Record<string, string>;
-    for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === "string" && v.trim()) {
-        memCache.set(k, v);
+function ensureDiskCache(): Promise<void> {
+  if (!diskCachePromise) {
+    diskCachePromise = (async () => {
+      try {
+        const raw = await fs.readFile(CACHE_FILE, "utf8");
+        const parsed = JSON.parse(raw) as Record<string, string>;
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === "string" && v.trim()) {
+            memCache.set(k, v);
+          }
+        }
+      } catch {
+        return;
       }
-    }
-  } catch {
-    return;
+    })();
   }
+  return diskCachePromise;
 }
 
-async function persistCache(): Promise<void> {
-  try {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    const obj: Record<string, string> = {};
-    for (const [k, v] of memCache.entries()) {
-      obj[k] = v;
+function atomicWriteJson(filePath: string, data: unknown): Promise<void> {
+  const next = writeChain.then(async () => {
+    try {
+      await fs.mkdir(DATA_DIR, { recursive: true });
+      const tmp = `${filePath}.${crypto.randomUUID()}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify(data), "utf8");
+      await fs.rename(tmp, filePath);
+    } catch {
+      return;
     }
-    const tmp = `${CACHE_FILE}.${crypto.randomUUID()}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(obj, null, 2), "utf8");
-    await fs.rename(tmp, CACHE_FILE);
-  } catch {
-    return;
+  });
+  writeChain = next.catch(() => undefined);
+  return next;
+}
+
+function persistCache(): void {
+  const obj: Record<string, string> = {};
+  for (const [k, v] of memCache.entries()) {
+    obj[k] = v;
   }
+  void atomicWriteJson(CACHE_FILE, obj);
 }
 
 async function readSavedAgentId(): Promise<string | null> {
@@ -56,25 +72,22 @@ async function readSavedAgentId(): Promise<string | null> {
   }
 }
 
-async function writeSavedAgentId(agentId: string): Promise<void> {
-  try {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    await fs.writeFile(AGENT_FILE, JSON.stringify({ agentId }), "utf8");
-  } catch {
-    return;
-  }
-}
-
 function getClient(): SarvamManagedAgents {
   const apiKey = getSarvamApiKey();
   if (!apiKey) {
     throw new Error("SARVAM_API_KEY is not configured");
   }
-  return new SarvamManagedAgents({
+  if (clientInstance && cachedAgentKey === apiKey) {
+    return clientInstance;
+  }
+  cachedAgentKey = apiKey;
+  cachedAgentId = null;
+  clientInstance = new SarvamManagedAgents({
     apiKey,
-    timeout: 110_000,
-    maxRetries: 1,
+    timeout: 45_000,
+    maxRetries: 0,
   });
+  return clientInstance;
 }
 
 async function ensureResearcherAgentId(client: SarvamManagedAgents): Promise<string> {
@@ -95,8 +108,14 @@ async function ensureResearcherAgentId(client: SarvamManagedAgents): Promise<str
     const list = await client.agents.list();
     const existing = list.data?.find((item) => item.name === AGENT_NAME);
     if (existing?.id) {
+      const existingAgent = await client.agents.get(existing.id);
+      try {
+        await existingAgent.versions.save();
+        await existingAgent.deploy();
+      } catch {
+      }
       cachedAgentId = existing.id;
-      await writeSavedAgentId(existing.id);
+      void atomicWriteJson(AGENT_FILE, { agentId: existing.id });
       return existing.id;
     }
 
@@ -122,12 +141,11 @@ async function ensureResearcherAgentId(client: SarvamManagedAgents): Promise<str
         },
       },
     });
-    const handle = client.agents.get(created.id);
-    const agent = await handle;
+    const agent = await client.agents.get(created.id);
     await agent.versions.save();
     await agent.deploy();
     cachedAgentId = created.id;
-    await writeSavedAgentId(created.id);
+    void atomicWriteJson(AGENT_FILE, { agentId: created.id });
     return created.id;
   })();
 
@@ -153,6 +171,10 @@ export async function searchEditorialWithSarvam(input: {
   if (memCache.has(key)) {
     return memCache.get(key) ?? null;
   }
+  const missedAt = missCache.get(key);
+  if (missedAt && Date.now() - missedAt < NEGATIVE_CACHE_TTL_MS) {
+    return null;
+  }
 
   try {
     const client = getClient();
@@ -172,6 +194,7 @@ export async function searchEditorialWithSarvam(input: {
 
     const result = await session.turns.create({ input: prompt });
     if (result.status !== "completed") {
+      missCache.set(key, Date.now());
       return null;
     }
 
@@ -193,13 +216,17 @@ export async function searchEditorialWithSarvam(input: {
     const raw = textChunks.join("\n\n");
     const cleaned = cleanCitations(raw);
     if (!cleaned || /^NOT_FOUND\b/i.test(cleaned) || cleaned.length < 60) {
+      missCache.set(key, Date.now());
       return null;
     }
 
+    missCache.delete(key);
     memCache.set(key, cleaned);
-    void persistCache();
+    persistCache();
     return cleaned;
-  } catch {
+  } catch (err) {
+    console.error("Sarvam editorial search failed:", key, err instanceof Error ? err.message : err);
+    missCache.set(key, Date.now());
     return null;
   }
 }

@@ -32,7 +32,7 @@ function shouldTryJudge0(): boolean {
 
 async function runWithGodbolt(sourceCode: string, stdin: string): Promise<CppRunResult> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 22000);
+  const timer = setTimeout(() => controller.abort(), 14000);
   try {
     const res = await fetch("https://godbolt.org/api/compiler/g141/compile", {
       method: "POST",
@@ -61,7 +61,7 @@ async function runWithGodbolt(sourceCode: string, stdin: string): Promise<CppRun
     }
 
     const data = (await res.json()) as {
-      code?: number;
+      code?: number | null;
       timedOut?: boolean;
       didExecute?: boolean;
       stdout?: Array<{ text?: string }>;
@@ -119,14 +119,14 @@ async function runWithGodbolt(sourceCode: string, stdin: string): Promise<CppRun
       };
     }
 
-    const runtimeCode = data.code ?? 0;
-    const ok = runtimeCode === 0;
+    const ok = data.code === 0;
+    const codeLabel = typeof data.code === "number" ? `exit ${data.code}` : "unknown exit";
     return {
       stdout: linesToText(data.stdout),
       stderr: stripAnsi(linesToText(data.stderr)),
       compileOutput: compileStderr,
       statusId: ok ? 3 : 11,
-      statusDescription: ok ? "Accepted" : `Runtime Error (exit ${runtimeCode})`,
+      statusDescription: ok ? "Accepted" : `Runtime Error (${codeLabel})`,
       time: data.execTime != null ? (data.execTime / 1000).toFixed(3) : null,
       memory: null,
       engine: "GCC 14.1",
@@ -139,7 +139,7 @@ async function runWithGodbolt(sourceCode: string, stdin: string): Promise<CppRun
 
 async function runWithWandbox(sourceCode: string, stdin: string): Promise<CppRunResult> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 22000);
+  const timer = setTimeout(() => controller.abort(), 14000);
   try {
     const res = await fetch("https://wandbox.org/api/compile.json", {
       method: "POST",
@@ -169,8 +169,14 @@ async function runWithWandbox(sourceCode: string, stdin: string): Promise<CppRun
       program_error?: string;
     };
 
+    const compileErr = stripAnsi(data.compiler_error ?? "").trim();
     const compileOut = stripAnsi(`${data.compiler_error ?? ""}${data.compiler_output ?? ""}`).trim();
-    if (data.status === undefined || (compileOut && !data.program_output && data.status !== "0")) {
+    const hasExecutionResult =
+      data.signal !== undefined ||
+      data.program_output !== undefined ||
+      data.program_error !== undefined;
+
+    if (data.status === undefined || (compileErr && !hasExecutionResult)) {
       return {
         stdout: "",
         stderr: "",
@@ -214,13 +220,15 @@ export async function runCpp(sourceCode: string, stdin: string): Promise<CppRunR
         stdin,
       });
       return { ...res, engine: "Judge0" };
-    } catch {
+    } catch (err) {
+      console.error("Judge0 runner fallback:", err instanceof Error ? err.message : err);
     }
   }
 
   try {
     return await runWithGodbolt(sourceCode, stdin);
-  } catch {
+  } catch (err) {
+    console.error("Godbolt runner fallback:", err instanceof Error ? err.message : err);
   }
 
   return runWithWandbox(sourceCode, stdin);
@@ -240,14 +248,16 @@ export function extractSampleTests(
 ): Array<{ id: string; input: string; expected: string }> {
   const normalized = statement.replace(/\r\n/g, "\n");
   const exMatch = /(?:^|\n)[ \t]*Examples?[ \t]*(?:\n|$)/i.exec(normalized);
-  const startIdx = exMatch && exMatch.index !== undefined ? exMatch.index + exMatch[0].length : 0;
-  const afterEx = normalized.slice(startIdx);
+  if (!exMatch || exMatch.index === undefined) {
+    return [];
+  }
+  const afterEx = normalized.slice(exMatch.index + exMatch[0].length);
   const noteMatch = /(?:^|\n)[ \t]*Notes?[ \t]*(?:\n|$)/i.exec(afterEx);
   const section = noteMatch && noteMatch.index !== undefined ? afterEx.slice(0, noteMatch.index) : afterEx;
 
   const blocks: Array<{ id: string; input: string; expected: string }> = [];
   const pattern =
-    /(?:^|\n)[ \t]*Input(?:[ \t]*\n?[ \t]*Copy|[ \t]*\(Copy\))?[ \t]*\n([\s\S]*?)\n[ \t]*Output(?:[ \t]*\n?[ \t]*Copy|[ \t]*\(Copy\))?[ \t]*\n([\s\S]*?)(?=\n[ \t]*Input(?:[ \t]*\n?[ \t]*Copy|[ \t]*\(Copy\))?[ \t]*\n|$)/gi;
+    /(?:^|\n)[ \t]*Input(?:[ \t]*\n?[ \t]*Copy|[ \t]*\(Copy\))?[ \t]*\n([\s\S]*?)Output(?:[ \t]*\n?[ \t]*Copy|[ \t]*\(Copy\))?[ \t]*\n([\s\S]*?)(?=\n[ \t]*Input(?:[ \t]*\n?[ \t]*Copy|[ \t]*\(Copy\))?[ \t]*\n|$)/gi;
 
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(section)) !== null && blocks.length < 10) {

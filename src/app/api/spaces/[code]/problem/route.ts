@@ -1,11 +1,13 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { fetchCfStatementFromDataset } from "@/lib/cf-dataset";
-import { lookupProblemById } from "@/lib/codeforces";
-import { attachGuestCookie, resolveSpaceActor } from "@/lib/guest";
-import { checkRateLimit } from "@/lib/rate-limit";
-import { triggerSpaceEditorialAgent } from "@/lib/space-editorial";
+import { buildProblemUrl, lookupProblemById } from "@/lib/codeforces";
+import { attachGuestCookie, getClientIp, resolveSpaceActor } from "@/lib/guest";
+import { checkDualRateLimit } from "@/lib/rate-limit";
+import { runSpaceEditorialAgent } from "@/lib/space-editorial";
 import { getSpaceByCode, parseProblemInput, setSpaceProblem, toSpaceView } from "@/lib/spaces";
+
+export const maxDuration = 60;
 
 const problemSchema = z.object({
   problemInput: z.string().trim().min(2).max(240),
@@ -31,13 +33,15 @@ export async function POST(
     );
   }
 
-  const limit = checkRateLimit(`space_problem:${actorId}`, 8, 60_000);
+  const limit = checkDualRateLimit("space_problem", actorId, getClientIp(req), 8, 60_000);
   if (!limit.ok) {
     const retryAfter = Math.max(1, Math.ceil((limit.resetAt - Date.now()) / 1000));
-    return NextResponse.json(
+    const res = NextResponse.json(
       { error: "Too many problem loads. Wait a moment.", resetAt: limit.resetAt },
       { status: 429, headers: { "Retry-After": String(retryAfter) } }
     );
+    if (isNew) attachGuestCookie(res, guestId, req);
+    return res;
   }
 
   let body: unknown;
@@ -60,18 +64,13 @@ export async function POST(
     );
   }
 
-  let problem;
-  let dataset = null;
-  try {
-    const [cfMeta, cfData] = await Promise.all([
-      lookupProblemById(id.contestId, id.index),
-      fetchCfStatementFromDataset(id.contestId, id.index).catch(() => null),
-    ]);
-    problem = cfMeta;
-    dataset = cfData;
-  } catch {
-    return NextResponse.json({ error: "Could not reach Codeforces API right now." }, { status: 502 });
-  }
+  const [cfRes, dsRes] = await Promise.allSettled([
+    lookupProblemById(id.contestId, id.index),
+    fetchCfStatementFromDataset(id.contestId, id.index),
+  ]);
+
+  let problem = cfRes.status === "fulfilled" ? cfRes.value : null;
+  const dataset = dsRes.status === "fulfilled" ? dsRes.value : null;
 
   if (!problem && dataset) {
     problem = {
@@ -81,24 +80,30 @@ export async function POST(
       rating: 800,
       tags: [],
       key: id.key,
-      url: `https://codeforces.com/problemset/problem/${id.contestId}/${id.index}`,
+      url: buildProblemUrl(id.contestId, id.index),
     };
   }
 
   if (!problem) {
+    if (cfRes.status === "rejected" && dsRes.status === "rejected") {
+      return NextResponse.json(
+        { error: "Could not reach Codeforces right now. Try again shortly." },
+        { status: 502 }
+      );
+    }
     return NextResponse.json(
       { error: `Problem ${id.key} was not found on Codeforces.` },
       { status: 404 }
     );
   }
 
-  const updated = await setSpaceProblem(existing.code, problem, dataset);
+  const updated = await setSpaceProblem(existing.code, actorId, problem, dataset);
   if (!updated) {
-    return NextResponse.json({ error: "Space not found." }, { status: 404 });
+    return NextResponse.json({ error: "Space changed or you are no longer the host." }, { status: 403 });
   }
 
-  triggerSpaceEditorialAgent(updated.code, true);
+  after(() => runSpaceEditorialAgent(updated.code, true));
   const res = NextResponse.json({ space: toSpaceView(updated, actorId) });
-  if (isNew) attachGuestCookie(res, guestId);
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

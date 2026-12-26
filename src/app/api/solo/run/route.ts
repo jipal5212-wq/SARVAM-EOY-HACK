@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { normalizeOutput, runCpp } from "@/lib/cpp-runner";
-import { attachGuestCookie, resolveGuestSession } from "@/lib/guest";
-import { checkRateLimit } from "@/lib/rate-limit";
-import { saveSoloCode, saveSoloTestCases } from "@/lib/solo";
+import { attachGuestCookie, getClientIp, resolveGuestSession } from "@/lib/guest";
+import { checkDualRateLimit } from "@/lib/rate-limit";
+import { saveSoloRunInputs } from "@/lib/solo";
+
+export const maxDuration = 60;
 
 const schema = z.object({
   code: z.string().min(1).max(60000),
+  problemKey: z.string().max(20).optional(),
   testCases: z
     .array(
       z.object({
@@ -19,15 +22,32 @@ const schema = z.object({
     .max(10),
 });
 
+interface RunItem {
+  id: string;
+  index: number;
+  status: string;
+  statusId: number;
+  ok: boolean;
+  passed: boolean | null;
+  stdout: string;
+  stderr: string;
+  compileOutput: string;
+  expected: string;
+  time: string | null;
+  engine: string;
+}
+
 export async function POST(req: NextRequest) {
   const { guestId, isNew } = await resolveGuestSession(req);
-  const limit = checkRateLimit(`solo_run:${guestId}`, 10, 60_000);
+  const limit = checkDualRateLimit("solo_run", `guest:${guestId}`, getClientIp(req), 12, 60_000);
   if (!limit.ok) {
     const retryAfter = Math.max(1, Math.ceil((limit.resetAt - Date.now()) / 1000));
-    return NextResponse.json(
+    const res = NextResponse.json(
       { error: "Too many test runs. Wait a moment and try again.", resetAt: limit.resetAt },
       { status: 429, headers: { "Retry-After": String(retryAfter) } }
     );
+    if (isNew) attachGuestCookie(res, guestId, req);
+    return res;
   }
 
   let body: unknown;
@@ -45,85 +65,98 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  await saveSoloCode(guestId, parsed.data.code);
-  await saveSoloTestCases(guestId, parsed.data.testCases);
+  await saveSoloRunInputs(guestId, parsed.data.code, parsed.data.testCases, parsed.data.problemKey);
 
-  const results: Array<{
-    id: string;
-    index: number;
-    status: string;
-    statusId: number;
-    ok: boolean;
-    passed: boolean | null;
-    stdout: string;
-    stderr: string;
-    compileOutput: string;
-    expected: string;
-    time: string | null;
-    engine: string;
-  }> = [];
-
+  const cases = parsed.data.testCases;
+  const results: RunItem[] = new Array(cases.length);
   let compileError: string | null = null;
-  let passedCount = 0;
-  let gradedCount = 0;
   let engineUsed = "GCC 14.1";
 
-  for (let i = 0; i < parsed.data.testCases.length; i += 1) {
-    const tc = parsed.data.testCases[i];
-    if (compileError !== null) {
-      results.push({
-        id: tc.id,
-        index: i + 1,
-        status: "Compilation Error",
-        statusId: 6,
-        ok: false,
-        passed: false,
-        stdout: "",
-        stderr: "",
-        compileOutput: compileError,
-        expected: tc.expected,
-        time: null,
-        engine: engineUsed,
-      });
-      continue;
-    }
-
-    try {
-      const exec = await runCpp(parsed.data.code, tc.input);
-      engineUsed = exec.engine;
-      if (exec.statusId === 6) {
-        compileError = exec.compileOutput || "Compilation failed.";
+  try {
+    const firstExec = await runCpp(parsed.data.code, cases[0].input);
+    engineUsed = firstExec.engine;
+    const firstHasExp = cases[0].expected.trim().length > 0;
+    results[0] = {
+      id: cases[0].id,
+      index: 1,
+      status: firstExec.statusDescription,
+      statusId: firstExec.statusId,
+      ok: firstExec.ok,
+      passed: firstHasExp
+        ? firstExec.ok && normalizeOutput(firstExec.stdout) === normalizeOutput(cases[0].expected)
+        : null,
+      stdout: firstExec.stdout,
+      stderr: firstExec.stderr,
+      compileOutput: firstExec.compileOutput,
+      expected: cases[0].expected,
+      time: firstExec.time,
+      engine: firstExec.engine,
+    };
+    if (firstExec.statusId === 6) {
+      compileError = firstExec.compileOutput || "Compilation failed.";
+      for (let i = 1; i < cases.length; i += 1) {
+        results[i] = {
+          id: cases[i].id,
+          index: i + 1,
+          status: "Compilation Error",
+          statusId: 6,
+          ok: false,
+          passed: false,
+          stdout: "",
+          stderr: "",
+          compileOutput: compileError,
+          expected: cases[i].expected,
+          time: null,
+          engine: engineUsed,
+        };
       }
-
-      const hasExpected = tc.expected.trim().length > 0;
-      const matches = hasExpected
-        ? exec.ok && normalizeOutput(exec.stdout) === normalizeOutput(tc.expected)
-        : null;
-
-      if (hasExpected) {
-        gradedCount += 1;
-        if (matches) passedCount += 1;
-      }
-
-      results.push({
-        id: tc.id,
-        index: i + 1,
-        status: exec.statusDescription,
-        statusId: exec.statusId,
-        ok: exec.ok,
-        passed: matches,
-        stdout: exec.stdout,
-        stderr: exec.stderr,
-        compileOutput: exec.compileOutput,
-        expected: tc.expected,
-        time: exec.time,
-        engine: exec.engine,
-      });
-    } catch {
-      return NextResponse.json(
-        { error: "C++ runner is temporarily unavailable. Please try again in a few seconds." },
-        { status: 502 }
+    } else if (cases.length > 1) {
+      const restIndexes = cases.slice(1).map((_, idx) => idx + 1);
+      const concurrency = 3;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < restIndexes.length) {
+          const i = restIndexes[cursor];
+          cursor += 1;
+          const tc = cases[i];
+          const exec = await runCpp(parsed.data.code, tc.input);
+          const hasExp = tc.expected.trim().length > 0;
+          results[i] = {
+            id: tc.id,
+            index: i + 1,
+            status: exec.statusDescription,
+            statusId: exec.statusId,
+            ok: exec.ok,
+            passed: hasExp
+              ? exec.ok && normalizeOutput(exec.stdout) === normalizeOutput(tc.expected)
+              : null,
+            stdout: exec.stdout,
+            stderr: exec.stderr,
+            compileOutput: exec.compileOutput,
+            expected: tc.expected,
+            time: exec.time,
+            engine: exec.engine,
+          };
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, restIndexes.length) }, () => worker())
       );
+    }
+  } catch (err) {
+    console.error("Solo run error:", err instanceof Error ? err.message : err);
+    return NextResponse.json(
+      { error: "C++ runner is temporarily unavailable. Please try again in a few seconds." },
+      { status: 502 }
+    );
+  }
+
+  let passedCount = 0;
+  let gradedCount = 0;
+  for (const r of results) {
+    if (r.expected.trim().length > 0) {
+      gradedCount += 1;
+      if (r.passed) passedCount += 1;
     }
   }
 
@@ -131,11 +164,11 @@ export async function POST(req: NextRequest) {
     results,
     passedCount,
     gradedCount,
-    totalCases: parsed.data.testCases.length,
+    totalCases: cases.length,
     allPassed: gradedCount > 0 && passedCount === gradedCount && compileError === null,
     compileError,
     engine: engineUsed,
   });
-  if (isNew) attachGuestCookie(res, guestId);
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

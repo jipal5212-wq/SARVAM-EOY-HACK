@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUp, Mic, MicOff, PhoneOff, RotateCcw } from "lucide-react";
+import { ArrowUp, Loader2, Mic, MicOff, PhoneOff, RotateCcw } from "lucide-react";
 import type { ChatLang } from "@/lib/types";
 
 type VoicePhase = "connecting" | "listening" | "thinking" | "speaking" | "muted" | "error";
@@ -12,8 +12,8 @@ interface LiveVoiceOverlayProps {
   onClose: () => void;
   discussUrl: string;
   problemLabel: string;
+  problemKey?: string;
   chatLang: ChatLang;
-  onChatLangChange: (lang: ChatLang) => void;
   currentCode: string;
   extraDiscussBody?: Record<string, unknown>;
   onTurnComplete?: () => Promise<void>;
@@ -24,7 +24,7 @@ const SILENT_WAV_DATA_URL =
 
 let sharedAudioEl: HTMLAudioElement | null = null;
 
-function getSharedAudio(): HTMLAudioElement {
+export function getSharedAudio(): HTMLAudioElement {
   if (!sharedAudioEl) {
     sharedAudioEl = new Audio();
     sharedAudioEl.preload = "auto";
@@ -55,18 +55,22 @@ export function unlockVoiceAudio(): void {
   }
 }
 
-export function base64WavToBlobUrl(audioBase64: string): string {
+export function base64AudioToBlobUrl(
+  audioBase64: string,
+  mimeType: string = "audio/mpeg"
+): string {
   const binary = window.atob(audioBase64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
   }
-  return URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+  return URL.createObjectURL(new Blob([bytes], { type: mimeType }));
 }
 
 export function toSpeakableText(text: string): string {
   const clean = text
     .replace(/```[\s\S]*?```/g, " code snippet ")
+    .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, "$1 over $2")
     .replace(/\$\$+|\$/g, "")
     .replace(/\\le\b/g, " less than or equal to ")
     .replace(/\\ge\b/g, " greater than or equal to ")
@@ -76,19 +80,34 @@ export function toSpeakableText(text: string): string {
     .replace(/\\log\b/g, " log ")
     .replace(/\\sum\b/g, " sum ")
     .replace(/\\([a-zA-Z]+)/g, "$1 ")
+    .replace(/([a-zA-Z])_\{([^}]+)\}/g, "$1 of $2")
+    .replace(/([a-zA-Z])_([a-zA-Z0-9])/g, "$1 of $2")
+    .replace(/(\w)\^\{([^}]+)\}/g, "$1 to the power $2")
+    .replace(/(\w)\^([a-zA-Z0-9])/g, "$1 to the $2")
     .replace(/[*#_`~>]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (clean.length <= 900) return clean;
   const sliced = clean.slice(0, 900);
-  const lastPeriod = Math.max(sliced.lastIndexOf("."), sliced.lastIndexOf("?"), sliced.lastIndexOf("!"));
-  return lastPeriod > 200 ? sliced.slice(0, lastPeriod + 1) : sliced;
+  const lastPeriod = Math.max(
+    sliced.lastIndexOf("."),
+    sliced.lastIndexOf("?"),
+    sliced.lastIndexOf("!")
+  );
+  return lastPeriod > 180 ? sliced.slice(0, lastPeriod + 1) : sliced;
 }
 
 function pickRecorderMime(): string | undefined {
   if (typeof MediaRecorder === "undefined") return undefined;
-  const preferred = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
+  const preferred = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
   return preferred.find((t) => MediaRecorder.isTypeSupported(t));
+}
+
+function extForMime(mime: string): string {
+  if (mime.includes("mp4")) return "mp4";
+  if (mime.includes("ogg")) return "ogg";
+  if (mime.includes("wav")) return "wav";
+  return "webm";
 }
 
 function computeRms(analyser: AnalyserNode, buf: Uint8Array<ArrayBuffer>): number {
@@ -101,13 +120,19 @@ function computeRms(analyser: AnalyserNode, buf: Uint8Array<ArrayBuffer>): numbe
   return Math.sqrt(sum / buf.length);
 }
 
+function formatCallTime(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
 export function LiveVoiceOverlay({
   open,
   onClose,
   discussUrl,
   problemLabel,
+  problemKey,
   chatLang,
-  onChatLangChange,
   currentCode,
   extraDiscussBody,
   onTurnComplete,
@@ -119,6 +144,7 @@ export function LiveVoiceOverlay({
   const [aiCaption, setAiCaption] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
+  const [callSec, setCallSec] = useState(0);
 
   const orbScaleRef = useRef<HTMLDivElement | null>(null);
   const ringRef = useRef<HTMLDivElement | null>(null);
@@ -157,12 +183,14 @@ export function LiveVoiceOverlay({
   const extraBodyRef = useRef(extraDiscussBody);
   const onTurnCompleteRef = useRef(onTurnComplete);
   const discussUrlRef = useRef(discussUrl);
+  const problemKeyRef = useRef(problemKey);
 
   chatLangRef.current = chatLang;
   currentCodeRef.current = currentCode;
   extraBodyRef.current = extraDiscussBody;
   onTurnCompleteRef.current = onTurnComplete;
   discussUrlRef.current = discussUrl;
+  problemKeyRef.current = problemKey;
 
   const setPhaseSync = useCallback((next: VoicePhase) => {
     phaseRef.current = next;
@@ -219,7 +247,14 @@ export function LiveVoiceOverlay({
       stopRecorder(false);
     }
     const mime = pickRecorderMime();
-    const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    let rec: MediaRecorder;
+    try {
+      rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    } catch {
+      setErrorMsg("This browser could not start microphone recording.");
+      setPhaseSync("error");
+      return;
+    }
     const entry = {
       rec,
       chunks: [] as Blob[],
@@ -252,42 +287,29 @@ export function LiveVoiceOverlay({
       rec.start();
     } catch {
       recorderEntryRef.current = null;
+      setErrorMsg("Could not capture audio. Tap Retry to restart the mic.");
+      setPhaseSync("error");
     }
-  }, [stopRecorder]);
+  }, [setPhaseSync, stopRecorder]);
 
-  const enterListening = useCallback(
-    (preserveActiveRecorder: boolean = false) => {
-      if (!aliveRef.current) return;
-      if (mutedRef.current) {
-        setPhaseSync("muted");
-        return;
-      }
-      if (restartTimerRef.current) {
-        clearTimeout(restartTimerRef.current);
-        restartTimerRef.current = null;
-      }
-      bargeStartRef.current = 0;
-      setPhaseSync("listening");
-      if (
-        preserveActiveRecorder &&
-        recorderEntryRef.current &&
-        recorderEntryRef.current.rec.state === "recording"
-      ) {
-        recorderEntryRef.current.seq = turnSeqRef.current;
-        hasSpokenRef.current = true;
-        speechStartedAtRef.current = performance.now() - 240;
-        lastVoiceAtRef.current = performance.now();
-        setHearingSpeech(true);
-      } else {
-        hasSpokenRef.current = false;
-        speechStartedAtRef.current = 0;
-        lastVoiceAtRef.current = 0;
-        setHearingSpeech(false);
-        startRecorder();
-      }
-    },
-    [setPhaseSync, startRecorder]
-  );
+  const enterListening = useCallback(() => {
+    if (!aliveRef.current) return;
+    if (mutedRef.current) {
+      setPhaseSync("muted");
+      return;
+    }
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    bargeStartRef.current = 0;
+    hasSpokenRef.current = false;
+    speechStartedAtRef.current = 0;
+    lastVoiceAtRef.current = 0;
+    setHearingSpeech(false);
+    setPhaseSync("listening");
+    startRecorder();
+  }, [setPhaseSync, startRecorder]);
 
   processTurnRef.current = async (blob: Blob, seq: number) => {
     setHearingSpeech(false);
@@ -299,14 +321,9 @@ export function LiveVoiceOverlay({
     const controller = new AbortController();
     abortRef.current = controller;
 
-    if (!mutedRef.current) {
-      startRecorder();
-    }
-
     try {
-      const ext = blob.type.includes("mp4") ? "mp4" : "webm";
       const form = new FormData();
-      form.append("audio", blob, `voice.${ext}`);
+      form.append("audio", blob, `voice.${extForMime(blob.type || "audio/webm")}`);
       form.append("chatLang", chatLangRef.current);
 
       const sttRes = await fetch("/api/ai/stt", {
@@ -320,14 +337,19 @@ export function LiveVoiceOverlay({
         transcript?: string;
         error?: string;
       };
+      if (sttRes.status === 429 || sttRes.status === 403) {
+        setErrorMsg(sttData.error || "Rate limit reached. Tap Retry shortly.");
+        setPhaseSync("error");
+        return;
+      }
       if (!sttRes.ok) {
         setErrorMsg(sttData.error || "Could not hear that clearly. Try again.");
-        enterListening(false);
+        enterListening();
         return;
       }
       const transcript = (sttData.transcript ?? "").trim();
       if (!transcript || transcript.replace(/[.…,!?]/g, "").trim().length < 2) {
-        enterListening(false);
+        enterListening();
         return;
       }
 
@@ -342,6 +364,7 @@ export function LiveVoiceOverlay({
           content: transcript,
           chatLang: chatLangRef.current,
           currentCode: currentCodeRef.current,
+          problemKey: problemKeyRef.current,
           isVoice: true,
           voiceMode: true,
         }),
@@ -353,9 +376,14 @@ export function LiveVoiceOverlay({
         assistantMessage?: { content?: string };
         error?: string;
       };
+      if (discussRes.status === 429 || discussRes.status === 403) {
+        setErrorMsg(discussData.error || "Voice chat paused.");
+        setPhaseSync("error");
+        return;
+      }
       if (!discussRes.ok || !discussData.assistantMessage?.content) {
         setErrorMsg(discussData.error || "Sarvam Dost could not reply right now.");
-        enterListening(false);
+        enterListening();
         return;
       }
 
@@ -367,7 +395,7 @@ export function LiveVoiceOverlay({
 
       const speakable = toSpeakableText(replyText);
       if (!speakable) {
-        enterListening(false);
+        enterListening();
         return;
       }
 
@@ -382,16 +410,20 @@ export function LiveVoiceOverlay({
 
       const ttsData = (await ttsRes.json().catch(() => ({}))) as {
         audioBase64?: string;
+        mimeType?: string;
         error?: string;
       };
       if (!ttsRes.ok || !ttsData.audioBase64) {
         setErrorMsg(ttsData.error || "Audio failed — reply saved to chat.");
-        enterListening(false);
+        enterListening();
         return;
       }
 
       stopAudioPlayback();
-      const blobUrl = base64WavToBlobUrl(ttsData.audioBase64);
+      const blobUrl = base64AudioToBlobUrl(
+        ttsData.audioBase64,
+        ttsData.mimeType || "audio/mpeg"
+      );
       currentBlobUrlRef.current = blobUrl;
 
       const el = getSharedAudio();
@@ -402,22 +434,23 @@ export function LiveVoiceOverlay({
         revokeBlobUrl();
         restartTimerRef.current = setTimeout(() => {
           if (seq === turnSeqRef.current && aliveRef.current) {
-            enterListening(false);
+            enterListening();
           }
-        }, 200);
+        }, 220);
       };
       el.onerror = () => {
         if (seq !== turnSeqRef.current || !aliveRef.current) return;
         revokeBlobUrl();
-        enterListening(false);
+        enterListening();
       };
 
       bargeStartRef.current = 0;
       setPhaseSync("speaking");
       await el.play().catch(() => {
+        revokeBlobUrl();
         if (seq === turnSeqRef.current && aliveRef.current) {
-          setErrorMsg("Tap the orb to allow audio playback.");
-          enterListening(false);
+          setErrorMsg("Tap the orb once to allow audio playback.");
+          enterListening();
         }
       });
     } catch (err) {
@@ -426,7 +459,7 @@ export function LiveVoiceOverlay({
       }
       if (seq !== turnSeqRef.current || !aliveRef.current) return;
       setErrorMsg("Connection blip. Listening again…");
-      enterListening(false);
+      enterListening();
     }
   };
 
@@ -462,6 +495,7 @@ export function LiveVoiceOverlay({
     setErrorMsg(null);
     setUserCaption("");
     setAiCaption("");
+    setCallSec(0);
     setHearingSpeech(false);
     setPhaseSync("connecting");
 
@@ -471,21 +505,38 @@ export function LiveVoiceOverlay({
       return;
     }
 
+    let stream: MediaStream;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
         },
       });
-      if (!aliveRef.current) {
-        stream.getTracks().forEach((tr) => tr.stop());
+    } catch {
+      if (!aliveRef.current) return;
+      setErrorMsg("Microphone permission denied. Allow mic access and tap Retry.");
+      setPhaseSync("error");
+      return;
+    }
+
+    if (!aliveRef.current) {
+      stream.getTracks().forEach((tr) => tr.stop());
+      return;
+    }
+    streamRef.current = stream;
+
+    try {
+      const AudioCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtor) {
+        setErrorMsg("Audio analysis is unsupported in this browser.");
+        setPhaseSync("error");
         return;
       }
-      streamRef.current = stream;
-
-      const audioCtx = new AudioContext();
+      const audioCtx = new AudioCtor();
       if (audioCtx.state === "suspended") {
         await audioCtx.resume().catch(() => undefined);
       }
@@ -514,14 +565,14 @@ export function LiveVoiceOverlay({
               calibrationSamples.reduce((acc, v) => acc + v, 0) /
               Math.max(1, calibrationSamples.length);
             noiseFloorRef.current = Math.min(0.03, Math.max(0.005, avg));
-            enterListening(false);
+            enterListening();
           }
           rafRef.current = requestAnimationFrame(loop);
           return;
         }
 
         const speechThreshold = Math.min(0.065, Math.max(0.016, noiseFloorRef.current * 2.5));
-        const bargeThreshold = Math.min(0.14, Math.max(0.055, speechThreshold * 2.2));
+        const bargeThreshold = Math.min(0.14, Math.max(0.065, speechThreshold * 2.3));
 
         if (!mutedRef.current) {
           if (phaseRef.current === "listening") {
@@ -538,10 +589,18 @@ export function LiveVoiceOverlay({
               const silenceMs = now - lastVoiceAtRef.current;
               const speechMs = lastVoiceAtRef.current - speechStartedAtRef.current;
               const totalMs = now - recorderStartedAtRef.current;
-              if ((silenceMs >= 1150 && speechMs >= 260) || totalMs >= 25_000) {
+              if (silenceMs >= 1100 && speechMs >= 260) {
                 hasSpokenRef.current = false;
                 stopRecorder(true);
-              } else if (silenceMs >= 1150 && speechMs < 260) {
+              } else if (totalMs >= 25_000) {
+                hasSpokenRef.current = false;
+                if (speechMs >= 260) {
+                  stopRecorder(true);
+                } else {
+                  setHearingSpeech(false);
+                  startRecorder();
+                }
+              } else if (silenceMs >= 1100 && speechMs < 260) {
                 hasSpokenRef.current = false;
                 setHearingSpeech(false);
                 startRecorder();
@@ -555,15 +614,12 @@ export function LiveVoiceOverlay({
             if (allowBarge && micRms > bargeThreshold) {
               if (bargeStartRef.current === 0) {
                 bargeStartRef.current = now;
-              } else if (now - bargeStartRef.current >= 260) {
+              } else if (now - bargeStartRef.current >= 280) {
                 cancelInflight();
-                enterListening(true);
+                enterListening();
               }
             } else {
               bargeStartRef.current = 0;
-              if (micRms < bargeThreshold && now - recorderStartedAtRef.current >= 7_000) {
-                startRecorder();
-              }
             }
           }
         }
@@ -572,29 +628,30 @@ export function LiveVoiceOverlay({
         if (phaseRef.current === "listening" && !mutedRef.current) {
           targetLevel = Math.min(1, micRms * 8.5);
         } else if (phaseRef.current === "speaking") {
-          const wave = Math.abs(Math.sin(now / 140)) * 0.45 + Math.abs(Math.sin(now / 230)) * 0.28;
-          targetLevel = Math.min(1, 0.22 + wave);
+          const wave = Math.abs(Math.sin(now / 145)) * 0.42 + Math.abs(Math.sin(now / 235)) * 0.25;
+          targetLevel = Math.min(1, 0.2 + wave);
         } else if (phaseRef.current === "thinking") {
-          targetLevel = 0.14 + 0.08 * Math.sin(now / 300);
+          targetLevel = 0.14 + 0.06 * Math.sin(now / 320);
         }
 
-        smoothLevelRef.current += (targetLevel - smoothLevelRef.current) * 0.28;
+        smoothLevelRef.current += (targetLevel - smoothLevelRef.current) * 0.26;
         const lv = smoothLevelRef.current;
 
         if (orbScaleRef.current) {
-          orbScaleRef.current.style.transform = `scale(${(1 + lv * 0.22).toFixed(3)})`;
+          orbScaleRef.current.style.transform = `scale(${(1 + lv * 0.16).toFixed(3)})`;
         }
         if (ringRef.current) {
-          ringRef.current.style.transform = `scale(${(1.05 + lv * 0.36).toFixed(3)})`;
-          ringRef.current.style.opacity = `${Math.min(0.65, 0.14 + lv * 0.5).toFixed(3)}`;
+          ringRef.current.style.transform = `scale(${(1.04 + lv * 0.3).toFixed(3)})`;
+          ringRef.current.style.opacity = `${Math.min(0.55, 0.12 + lv * 0.42).toFixed(3)}`;
         }
         const weights = [0.55, 0.85, 1, 0.82, 0.5];
         for (let i = 0; i < barRefs.current.length; i += 1) {
           const bar = barRefs.current[i];
           if (!bar) continue;
-          const jitter = phaseRef.current === "speaking" ? Math.abs(Math.sin(now / (110 + i * 28))) * 0.35 : 0;
-          const h = Math.max(4, Math.round((lv * weights[i] + jitter) * 16));
-          bar.style.height = `${Math.min(18, h)}px`;
+          const jitter =
+            phaseRef.current === "speaking" ? Math.abs(Math.sin(now / (115 + i * 28))) * 0.3 : 0;
+          const h = Math.max(4, Math.round((lv * weights[i] + jitter) * 14));
+          bar.style.height = `${Math.min(16, h)}px`;
         }
 
         rafRef.current = requestAnimationFrame(loop);
@@ -602,7 +659,7 @@ export function LiveVoiceOverlay({
 
       rafRef.current = requestAnimationFrame(loop);
     } catch {
-      setErrorMsg("Microphone permission denied. Allow mic access to use Live Voice.");
+      setErrorMsg("Could not initialize voice audio. Tap Retry to try again.");
       setPhaseSync("error");
     }
   }, [cancelInflight, cleanup, enterListening, setPhaseSync, startRecorder, stopRecorder]);
@@ -618,7 +675,13 @@ export function LiveVoiceOverlay({
     };
   }, [cleanup, open, startSession]);
 
-  const handleToggleMute = () => {
+  useEffect(() => {
+    if (!open) return;
+    const t = setInterval(() => setCallSec((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [open]);
+
+  const handleToggleMute = useCallback(() => {
     const next = !mutedRef.current;
     mutedRef.current = next;
     setMuted(next);
@@ -630,9 +693,34 @@ export function LiveVoiceOverlay({
       }
     } else if (phaseRef.current === "muted") {
       unlockVoiceAudio();
-      enterListening(false);
+      enterListening();
     }
-  };
+  }, [enterListening, setPhaseSync, stopRecorder]);
+
+  const handleClose = useCallback(() => {
+    cleanup();
+    if (onTurnCompleteRef.current) {
+      void onTurnCompleteRef.current();
+    }
+    onClose();
+  }, [cleanup, onClose]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        handleClose();
+      } else if (!inInput && e.key.toLowerCase() === "m") {
+        handleToggleMute();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [handleClose, handleToggleMute, open]);
 
   const handleSendNow = () => {
     if (phaseRef.current === "listening" && hasSpokenRef.current) {
@@ -652,7 +740,7 @@ export function LiveVoiceOverlay({
         mutedRef.current = false;
         setMuted(false);
       }
-      enterListening(false);
+      enterListening();
     } else if (phaseRef.current === "listening" && hasSpokenRef.current) {
       handleSendNow();
     } else if (phaseRef.current === "muted") {
@@ -660,14 +748,6 @@ export function LiveVoiceOverlay({
     } else if (phaseRef.current === "error") {
       void startSession();
     }
-  };
-
-  const handleClose = () => {
-    cleanup();
-    if (onTurnCompleteRef.current) {
-      void onTurnCompleteRef.current();
-    }
-    onClose();
   };
 
   if (!open) return null;
@@ -691,40 +771,43 @@ export function LiveVoiceOverlay({
                 ? "Hearing you…"
                 : "Listening… just talk";
 
-  const orbGradient =
-    phase === "speaking"
-      ? "radial-gradient(circle at 32% 28%, #F6D8C8 0%, #D97757 42%, #9B4326 78%, #3B1E14 100%)"
+  const orbStyle =
+    phase === "muted" || phase === "error"
+      ? "var(--border-strong)"
       : phase === "thinking"
-        ? "radial-gradient(circle at 35% 30%, #EFE9DC 0%, #C96442 52%, #6E3826 100%)"
-        : phase === "muted" || phase === "error"
-          ? "radial-gradient(circle at 35% 30%, var(--border-strong) 0%, var(--text-soft) 100%)"
-          : "radial-gradient(circle at 30% 26%, #FCEEE6 0%, #E69577 38%, #C96442 74%, #7A341D 100%)";
+        ? "radial-gradient(circle at 35% 32%, var(--surface) 0%, var(--warn) 68%, var(--accent) 100%)"
+        : "radial-gradient(circle at 34% 30%, #F5DDD0 0%, var(--accent) 58%, var(--accent-hover) 100%)";
 
-  const displayCaption =
-    phase === "speaking" || (phase === "thinking" && aiCaption && !userCaption)
-      ? aiCaption
-      : userCaption || aiCaption;
+  const rawCaption =
+    phase === "speaking" ? aiCaption : phase === "thinking" ? userCaption || aiCaption : "";
+  const cleanCaption = rawCaption ? toSpeakableText(rawCaption) : "";
 
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto bg-[var(--surface)] px-4 py-3 text-[var(--text)] sm:flex-row sm:gap-7 sm:px-6"
+      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto bg-[var(--surface)] px-4 py-2 text-[var(--text)] sm:flex-row sm:gap-6 sm:px-5"
       role="region"
       aria-label="Live Voice chat with Sarvam Dost"
     >
       <button
         type="button"
         onClick={handleOrbTap}
-        aria-label={phase === "speaking" ? "Interrupt and listen" : "Voice assistant bubble"}
-        className="relative flex h-36 w-36 shrink-0 cursor-pointer items-center justify-center rounded-full focus:outline-none sm:h-40 sm:w-40"
+        aria-label={
+          phase === "speaking"
+            ? "Interrupt and listen"
+            : phase === "listening" && hearingSpeech
+              ? "Send utterance now"
+              : "Voice bubble"
+        }
+        className="relative flex h-24 w-24 shrink-0 cursor-pointer items-center justify-center rounded-full sm:h-28 sm:w-28"
       >
         <div
           ref={ringRef}
-          className={`pointer-events-none absolute inset-0 rounded-full border-2 border-[var(--accent)]/45 transition-colors ${
+          className={`pointer-events-none absolute inset-0 rounded-full border border-[var(--accent)]/50 ${
             phase === "listening" && hearingSpeech ? "fcp-ring-pulse" : ""
           }`}
-          style={{ opacity: 0.2 }}
+          style={{ opacity: 0.18 }}
         />
-        <div ref={orbScaleRef} className="flex h-28 w-28 items-center justify-center sm:h-32 sm:w-32">
+        <div ref={orbScaleRef} className="flex h-20 w-20 items-center justify-center sm:h-24 sm:w-24">
           <div
             className={`relative h-full w-full ${
               phase === "thinking"
@@ -734,64 +817,58 @@ export function LiveVoiceOverlay({
                   : "fcp-orb-morph"
             }`}
             style={{
-              background: orbGradient,
-              boxShadow:
-                phase === "muted" || phase === "error"
-                  ? "none"
-                  : "0 14px 36px -10px rgba(201, 100, 66, 0.45), inset 0 -12px 24px rgba(45, 20, 12, 0.28)",
+              background: orbStyle,
+              border: "1px solid var(--border)",
             }}
-          >
-            <div
-              className="pointer-events-none absolute left-[18%] top-[16%] h-[34%] w-[42%] rounded-full opacity-55 blur-lg"
-              style={{ background: "rgba(255, 248, 242, 0.85)" }}
-            />
-          </div>
+          />
         </div>
       </button>
 
-      <div className="flex min-w-0 max-w-sm flex-1 flex-col items-center gap-2.5 text-center sm:items-start sm:text-left">
-        <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
-          <div className="flex h-5 items-center gap-0.5" aria-hidden="true">
-            {[0, 1, 2, 3, 4].map((idx) => (
-              <div
-                key={idx}
-                ref={(node) => {
-                  barRefs.current[idx] = node;
-                }}
-                className={`w-1 rounded-full ${
-                  phase === "muted" || phase === "error"
-                    ? "bg-[var(--border-strong)]"
-                    : phase === "thinking"
-                      ? "bg-[var(--warn)]"
-                      : "bg-[var(--accent)]"
-                }`}
-                style={{ height: "4px" }}
-              />
-            ))}
-          </div>
+      <div className="flex min-w-0 max-w-md flex-1 flex-col items-center gap-1.5 text-center sm:items-start sm:text-left">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-wrap items-center justify-center gap-2 sm:justify-start"
+        >
+          {phase === "connecting" ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+          ) : (
+            <div className="flex h-4 items-center gap-0.5" aria-hidden="true">
+              {[0, 1, 2, 3, 4].map((idx) => (
+                <div
+                  key={idx}
+                  ref={(node) => {
+                    barRefs.current[idx] = node;
+                  }}
+                  className={`w-1 rounded-full ${
+                    phase === "muted" || phase === "error"
+                      ? "bg-[var(--border-strong)]"
+                      : phase === "thinking"
+                        ? "bg-[var(--warn)]"
+                        : "bg-[var(--accent)]"
+                  }`}
+                  style={{ height: "4px" }}
+                />
+              ))}
+            </div>
+          )}
           <span className="text-xs font-semibold text-[var(--text)]">{statusLabel}</span>
-          <select
-            value={chatLang}
-            onChange={(e) => onChatLangChange(e.target.value as ChatLang)}
-            aria-label="Voice language"
-            className="rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--text)] outline-none"
-          >
-            <option value="hinglish">Hinglish</option>
-            <option value="hindi">Hindi</option>
-            <option value="english">English</option>
-          </select>
+          <span className="font-mono text-[11px] tabular-nums text-[var(--text-soft)]">
+            {formatCallTime(callSec)}
+          </span>
         </div>
 
         {errorMsg ? (
-          <p className="w-full rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-1.5 text-xs text-[var(--danger)]">
+          <p
+            role="alert"
+            className="w-full rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-2.5 py-1.5 text-xs text-[var(--danger)]"
+          >
             {errorMsg}
           </p>
         ) : (
-          <p className="line-clamp-3 min-h-[2.5rem] w-full text-xs leading-relaxed text-[var(--text-muted)]">
-            {displayCaption
-              ? displayCaption.replace(/\$\$+|\$/g, "").slice(0, 180) +
-                (displayCaption.length > 180 ? "…" : "")
-              : `Talking live on ${problemLabel}. Speak naturally — interrupt anytime while Sarvam replies.`}
+          <p className="line-clamp-2 w-full text-xs leading-relaxed text-[var(--text-muted)]">
+            {cleanCaption ||
+              `Live on ${problemLabel}. Speak naturally in ${chatLang} — interrupt anytime.`}
           </p>
         )}
 
@@ -800,23 +877,23 @@ export function LiveVoiceOverlay({
             type="button"
             onClick={handleToggleMute}
             aria-label={muted ? "Unmute microphone" : "Mute microphone"}
-            title={muted ? "Unmute mic" : "Mute mic"}
-            className={`inline-flex h-9 w-9 items-center justify-center rounded-full border transition ${
+            title={muted ? "Unmute (M)" : "Mute (M)"}
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition ${
               muted
                 ? "border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]"
                 : "border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--text)] hover:border-[var(--accent)]"
             }`}
           >
-            {muted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+            {muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
           </button>
 
           {phase === "listening" && hearingSpeech && (
             <button
               type="button"
               onClick={handleSendNow}
-              className="ed-btn-accent inline-flex h-9 items-center gap-1 rounded-full px-3 text-xs font-medium"
+              className="ed-btn-accent inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-medium"
             >
-              <ArrowUp className="h-3.5 w-3.5" />
+              <ArrowUp className="h-3 w-3" />
               Send
             </button>
           )}
@@ -828,9 +905,9 @@ export function LiveVoiceOverlay({
                 unlockVoiceAudio();
                 void startSession();
               }}
-              className="ed-btn-accent inline-flex h-9 items-center gap-1 rounded-full px-3 text-xs font-medium"
+              className="ed-btn-accent inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-medium"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RotateCcw className="h-3 w-3" />
               Retry
             </button>
           )}
@@ -839,10 +916,10 @@ export function LiveVoiceOverlay({
             type="button"
             onClick={handleClose}
             aria-label="End live voice chat"
-            title="End live voice chat"
-            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--danger)] px-3.5 text-xs font-medium text-white transition hover:opacity-90"
+            title="End (Esc)"
+            className="ed-btn-danger inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition"
           >
-            <PhoneOff className="h-3.5 w-3.5" />
+            <PhoneOff className="h-3 w-3" />
             End
           </button>
         </div>

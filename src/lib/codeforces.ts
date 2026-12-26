@@ -20,6 +20,7 @@ interface RawCfProblem {
 }
 
 let cachedProblems: { items: CfProblem[]; fetchedAt: number } | null = null;
+let inflightProblemset: Promise<CfProblem[]> | null = null;
 
 async function cfFetch<T>(path: string, timeoutMs: number = CF_TIMEOUT_MS): Promise<T> {
   const controller = new AbortController();
@@ -30,9 +31,18 @@ async function cfFetch<T>(path: string, timeoutMs: number = CF_TIMEOUT_MS): Prom
       headers: { Accept: "application/json" },
       cache: "no-store",
     });
-    const data = (await res.json()) as CfResponse<T>;
-    if (!res.ok || data.status !== "OK" || data.result === undefined) {
-      throw new Error(data.comment || `Codeforces API error (${res.status})`);
+    if (!res.ok) {
+      throw new Error(`Codeforces API returned HTTP ${res.status}`);
+    }
+    const text = await res.text();
+    let data: CfResponse<T>;
+    try {
+      data = JSON.parse(text) as CfResponse<T>;
+    } catch {
+      throw new Error("Codeforces API returned invalid JSON");
+    }
+    if (data.status !== "OK" || data.result === undefined) {
+      throw new Error(data.comment || "Codeforces API request failed");
     }
     return data.result;
   } finally {
@@ -44,33 +54,44 @@ export function buildProblemUrl(contestId: number, index: string): string {
   return `https://codeforces.com/problemset/problem/${contestId}/${index}`;
 }
 
-export function buildProblemKey(contestId: number, index: string): string {
+function buildProblemKey(contestId: number, index: string): string {
   return `${contestId}${index}`;
 }
 
-export async function getProblemset(): Promise<CfProblem[]> {
+async function getProblemset(): Promise<CfProblem[]> {
   if (cachedProblems && Date.now() - cachedProblems.fetchedAt < PROBLEMSET_CACHE_TTL_MS) {
     return cachedProblems.items;
   }
-  const data = await cfFetch<{ problems: RawCfProblem[] }>("/problemset.problems", 15000);
-  const items: CfProblem[] = [];
-  for (const problem of data.problems ?? []) {
-    if (!problem.contestId || !problem.index || problem.type === "QUESTION") {
-      continue;
-    }
-    const key = buildProblemKey(problem.contestId, problem.index);
-    items.push({
-      contestId: problem.contestId,
-      index: problem.index,
-      name: problem.name,
-      rating: problem.rating,
-      tags: Array.isArray(problem.tags) ? problem.tags : [],
-      key,
-      url: buildProblemUrl(problem.contestId, problem.index),
-    });
+  if (inflightProblemset) {
+    return inflightProblemset;
   }
-  cachedProblems = { items, fetchedAt: Date.now() };
-  return items;
+  inflightProblemset = (async () => {
+    const data = await cfFetch<{ problems: RawCfProblem[] }>("/problemset.problems", 12000);
+    const items: CfProblem[] = [];
+    for (const problem of data.problems ?? []) {
+      if (!problem.contestId || !problem.index || problem.type === "QUESTION") {
+        continue;
+      }
+      const key = buildProblemKey(problem.contestId, problem.index);
+      items.push({
+        contestId: problem.contestId,
+        index: problem.index,
+        name: problem.name,
+        rating: problem.rating,
+        tags: Array.isArray(problem.tags) ? problem.tags : [],
+        key,
+        url: buildProblemUrl(problem.contestId, problem.index),
+      });
+    }
+    cachedProblems = { items, fetchedAt: Date.now() };
+    return items;
+  })();
+
+  try {
+    return await inflightProblemset;
+  } finally {
+    inflightProblemset = null;
+  }
 }
 
 export async function lookupProblemById(

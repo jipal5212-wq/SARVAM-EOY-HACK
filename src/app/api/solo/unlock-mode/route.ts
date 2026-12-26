@@ -21,6 +21,6 @@ export async function POST(req: NextRequest) {
   }
   const session = await setSoloDemoUnlocked(guestId, parsed.data.demoUnlocked);
   const res = NextResponse.json({ solo: toSoloView(session) });
-  if (isNew) attachGuestCookie(res, guestId);
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

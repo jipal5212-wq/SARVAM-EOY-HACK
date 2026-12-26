@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
 import { getDataDir } from "./data-dir";
@@ -40,40 +41,57 @@ interface HfRow {
 const HF_BASE = "https://datasets-server.huggingface.co/filter";
 const CACHE_DIR = getDataDir();
 const CACHE_FILE = path.join(CACHE_DIR, "statement-cache.json");
+const NEGATIVE_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 120;
 
-const memCache = new Map<string, CfDatasetLookupResult | null>();
-let diskCacheLoaded = false;
+const memCache = new Map<string, CfDatasetLookupResult>();
+const missCache = new Map<string, number>();
+let diskCachePromise: Promise<void> | null = null;
+let writeChain: Promise<unknown> = Promise.resolve();
 
-async function ensureDiskCache(): Promise<void> {
-  if (diskCacheLoaded) return;
-  diskCacheLoaded = true;
-  try {
-    const raw = await fs.readFile(CACHE_FILE, "utf8");
-    const parsed = JSON.parse(raw) as Record<string, CfDatasetLookupResult>;
-    for (const [k, v] of Object.entries(parsed)) {
-      if (v?.statement) memCache.set(k, v);
-    }
-  } catch {
-    return;
+function ensureDiskCache(): Promise<void> {
+  if (!diskCachePromise) {
+    diskCachePromise = (async () => {
+      try {
+        const raw = await fs.readFile(CACHE_FILE, "utf8");
+        const parsed = JSON.parse(raw) as Record<string, CfDatasetLookupResult>;
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v?.statement) memCache.set(k, v);
+        }
+      } catch {
+        return;
+      }
+    })();
   }
+  return diskCachePromise;
 }
 
-async function persistDiskCache(): Promise<void> {
-  try {
-    await fs.mkdir(CACHE_DIR, { recursive: true });
-    const obj: Record<string, CfDatasetLookupResult> = {};
-    for (const [k, v] of memCache.entries()) {
-      if (v) obj[k] = v;
+function persistDiskCache(): void {
+  const next = writeChain.then(async () => {
+    try {
+      await fs.mkdir(CACHE_DIR, { recursive: true });
+      const entries = Array.from(memCache.entries()).slice(-MAX_CACHE_ENTRIES);
+      const obj: Record<string, CfDatasetLookupResult> = {};
+      for (const [k, v] of entries) {
+        obj[k] = v;
+      }
+      const tmp = `${CACHE_FILE}.${crypto.randomUUID()}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify(obj), "utf8");
+      await fs.rename(tmp, CACHE_FILE);
+    } catch {
+      return;
     }
-    await fs.writeFile(CACHE_FILE, JSON.stringify(obj), "utf8");
-  } catch {
-    return;
-  }
+  });
+  writeChain = next.catch(() => undefined);
 }
 
-function formatLimit(val: number | string | null | undefined, unitSingular: string, unitPlural: string): string {
+function formatLimit(
+  val: number | string | null | undefined,
+  unitSingular: string,
+  unitPlural: string
+): string {
   if (val === null || val === undefined || val === "") {
-    return "see Codeforces";
+    return "—";
   }
   const num = Number(val);
   if (Number.isFinite(num)) {
@@ -87,12 +105,12 @@ async function querySplit(split: "train" | "test", datasetId: string): Promise<H
   const url = `${HF_BASE}?dataset=open-r1%2Fcodeforces&config=default&split=${split}&where=${encodeURIComponent(where)}&offset=0&length=1`;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    const timer = setTimeout(() => controller.abort(), 6500);
     try {
       const res = await fetch(url, { signal: controller.signal, cache: "no-store" });
       if (res.status === 429 || res.status >= 500) {
         if (attempt === 0) {
-          await new Promise((r) => setTimeout(r, 800));
+          await new Promise((r) => setTimeout(r, 400));
           continue;
         }
         return null;
@@ -101,9 +119,7 @@ async function querySplit(split: "train" | "test", datasetId: string): Promise<H
       const data = (await res.json()) as { rows?: Array<{ row?: HfRow }> };
       return data.rows?.[0]?.row ?? null;
     } catch {
-      if (attempt === 0) {
-        continue;
-      }
+      if (attempt === 0) continue;
       return null;
     } finally {
       clearTimeout(timer);
@@ -121,16 +137,23 @@ export async function fetchCfStatementFromDataset(
   const datasetId = `${contestId}/${upperIndex}`;
   const cacheKey = `${contestId}${upperIndex}`;
 
-  if (memCache.has(cacheKey)) {
-    return memCache.get(cacheKey) ?? null;
+  const hit = memCache.get(cacheKey);
+  if (hit) {
+    return hit;
+  }
+  const missedAt = missCache.get(cacheKey);
+  if (missedAt && Date.now() - missedAt < NEGATIVE_CACHE_TTL_MS) {
+    return null;
   }
 
-  let row = await querySplit("train", datasetId);
-  if (!row) {
-    row = await querySplit("test", datasetId);
-  }
+  const [trainRow, testRow] = await Promise.all([
+    querySplit("train", datasetId),
+    querySplit("test", datasetId),
+  ]);
+  const row = trainRow ?? testRow;
 
   if (!row || (!row.description && !row.input_format)) {
+    missCache.set(cacheKey, Date.now());
     return null;
   }
 
@@ -166,7 +189,12 @@ export async function fetchCfStatementFromDataset(
         : null,
   };
 
+  missCache.delete(cacheKey);
   memCache.set(cacheKey, result);
-  void persistDiskCache();
+  if (memCache.size > MAX_CACHE_ENTRIES) {
+    const firstKey = memCache.keys().next().value;
+    if (firstKey) memCache.delete(firstKey);
+  }
+  persistDiskCache();
   return result;
 }

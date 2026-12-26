@@ -1,8 +1,8 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { attachGuestCookie, resolveSpaceActor } from "@/lib/guest";
-import { checkRateLimit } from "@/lib/rate-limit";
-import { triggerSpaceEditorialAgent } from "@/lib/space-editorial";
+import { attachGuestCookie, getClientIp, resolveSpaceActor } from "@/lib/guest";
+import { checkDualRateLimit } from "@/lib/rate-limit";
+import { isSpaceEditorialStale, runSpaceEditorialAgent } from "@/lib/space-editorial";
 import {
   getSpaceByCode,
   MAX_SPACE_DURATION_MINUTES,
@@ -10,6 +10,8 @@ import {
   startSpaceTimer,
   toSpaceView,
 } from "@/lib/spaces";
+
+export const maxDuration = 60;
 
 const schema = z.object({
   durationMinutes: z
@@ -44,27 +46,42 @@ export async function POST(
   }
 
   let durationMinutes: number | undefined;
-  try {
-    const body = (await req.json()) as unknown;
+  const raw = await req.text().catch(() => "");
+  if (raw.trim()) {
+    let body: unknown;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+    }
     const parsed = schema.safeParse(body);
-    if (parsed.success) durationMinutes = parsed.data.durationMinutes;
-  } catch {
-    durationMinutes = undefined;
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: `Duration must be ${MIN_SPACE_DURATION_MINUTES} to ${MAX_SPACE_DURATION_MINUTES} minutes.` },
+        { status: 400 }
+      );
+    }
+    durationMinutes = parsed.data.durationMinutes;
   }
 
-  const updated = await startSpaceTimer(existing.code, durationMinutes);
+  const updated = await startSpaceTimer(existing.code, actorId, durationMinutes);
   if (!updated) {
-    return NextResponse.json({ error: "Could not start timer." }, { status: 400 });
+    return NextResponse.json({ error: "Could not start timer." }, { status: 403 });
   }
 
-  if (updated.editorialStatus === "idle" || updated.editorialStatus === "error") {
-    const limit = checkRateLimit(`space_editorial:${actorId}`, 6, 60_000);
+  const needsEditorial =
+    updated.editorialStatus === "idle" ||
+    updated.editorialStatus === "error" ||
+    (updated.editorialStatus === "preparing" && isSpaceEditorialStale(updated.editorialStartedAt));
+
+  if (needsEditorial) {
+    const limit = checkDualRateLimit("space_editorial", actorId, getClientIp(req), 6, 60_000);
     if (limit.ok) {
-      triggerSpaceEditorialAgent(updated.code, true);
+      after(() => runSpaceEditorialAgent(updated.code, true));
     }
   }
 
   const res = NextResponse.json({ space: toSpaceView(updated, actorId) });
-  if (isNew) attachGuestCookie(res, guestId);
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

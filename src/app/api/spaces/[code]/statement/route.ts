@@ -1,15 +1,18 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { extractSampleTests } from "@/lib/cpp-runner";
-import { attachGuestCookie, resolveSpaceActor } from "@/lib/guest";
-import { checkRateLimit } from "@/lib/rate-limit";
-import { triggerSpaceEditorialAgent } from "@/lib/space-editorial";
+import { attachGuestCookie, getClientIp, resolveSpaceActor } from "@/lib/guest";
+import { checkDualRateLimit } from "@/lib/rate-limit";
+import { runSpaceEditorialAgent } from "@/lib/space-editorial";
 import { getSpaceByCode, toSpaceView, updateSpaceStatement } from "@/lib/spaces";
+
+export const maxDuration = 60;
 
 const schema = z.object({
   pastedStatement: z.string().max(14000),
   extractSamples: z.boolean().optional(),
   refreshEditorial: z.boolean().optional(),
+  problemKey: z.string().max(20).optional(),
 });
 
 export async function PATCH(
@@ -25,6 +28,9 @@ export async function PATCH(
   if (!existing.members.some((m) => m.userId === actorId)) {
     return NextResponse.json({ error: "Not a member of this space." }, { status: 403 });
   }
+  if (!existing.problem) {
+    return NextResponse.json({ error: "Load a problem first." }, { status: 400 });
+  }
 
   let body: unknown;
   try {
@@ -38,35 +44,37 @@ export async function PATCH(
     return NextResponse.json({ error: "Invalid statement payload." }, { status: 400 });
   }
 
-  const extracted = parsed.data.extractSamples
-    ? extractSampleTests(parsed.data.pastedStatement)
-    : undefined;
+  const extracted =
+    parsed.data.extractSamples && parsed.data.pastedStatement.trim()
+      ? extractSampleTests(parsed.data.pastedStatement)
+      : undefined;
 
   const updated = await updateSpaceStatement(
     existing.code,
+    actorId,
     parsed.data.pastedStatement,
-    extracted && extracted.length > 0 ? extracted : undefined
+    extracted,
+    parsed.data.problemKey
   );
   if (!updated) {
-    return NextResponse.json({ error: "Load a problem first." }, { status: 400 });
+    return NextResponse.json({ error: "Problem changed. Refresh and try again." }, { status: 409 });
   }
 
+  let notesWarning: string | null = null;
   if (parsed.data.refreshEditorial) {
-    const limit = checkRateLimit(`space_editorial:${actorId}`, 6, 60_000);
+    const limit = checkDualRateLimit("space_editorial", actorId, getClientIp(req), 6, 60_000);
     if (!limit.ok) {
-      const retryAfter = Math.max(1, Math.ceil((limit.resetAt - Date.now()) / 1000));
-      return NextResponse.json(
-        { error: "Too many editorial refreshes. Wait a moment.", resetAt: limit.resetAt },
-        { status: 429, headers: { "Retry-After": String(retryAfter) } }
-      );
+      notesWarning = "Statement saved. Editorial refresh is cooling down — retry shortly.";
+    } else {
+      after(() => runSpaceEditorialAgent(updated.code, true));
     }
-    triggerSpaceEditorialAgent(updated.code, true);
   }
 
   const res = NextResponse.json({
     space: toSpaceView(updated, actorId),
     extractedCount: extracted?.length ?? 0,
+    notesWarning,
   });
-  if (isNew) attachGuestCookie(res, guestId);
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

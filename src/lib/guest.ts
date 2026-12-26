@@ -2,8 +2,8 @@ import crypto from "crypto";
 import { cookies } from "next/headers";
 import type { NextResponse } from "next/server";
 
-export const GUEST_COOKIE_NAME = "fcp_guest";
-const UUID_RE = /^[a-f0-9-]{36}$/i;
+const GUEST_COOKIE_NAME = "fcp_guest";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function parseCookieHeader(header: string | null, name: string): string | null {
   if (!header) return null;
@@ -12,13 +12,29 @@ function parseCookieHeader(header: string | null, name: string): string | null {
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
     if (key === name) {
-      return decodeURIComponent(part.slice(idx + 1).trim());
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return null;
+      }
     }
   }
   return null;
 }
 
-export async function readGuestId(req?: Request): Promise<string | null> {
+export function getClientIp(req?: Request): string {
+  if (!req) return "unknown";
+  const realIp = req.headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  return "local";
+}
+
+async function readGuestId(req?: Request): Promise<string | null> {
   const fromHeader = req ? parseCookieHeader(req.headers.get("cookie"), GUEST_COOKIE_NAME) : null;
   if (fromHeader && UUID_RE.test(fromHeader)) {
     return fromHeader;
@@ -46,11 +62,19 @@ export async function resolveGuestSession(req?: Request): Promise<{
   return { guestId: crypto.randomUUID(), isNew: true };
 }
 
-export function attachGuestCookie(res: NextResponse, guestId: string): NextResponse {
+export function attachGuestCookie(
+  res: NextResponse,
+  guestId: string,
+  req?: Request
+): NextResponse {
+  const isHttps =
+    Boolean(process.env.VERCEL) ||
+    process.env.FORCE_SECURE_COOKIE === "true" ||
+    req?.headers.get("x-forwarded-proto") === "https";
   res.cookies.set(GUEST_COOKIE_NAME, guestId, {
     httpOnly: true,
     sameSite: "lax",
-    secure: Boolean(process.env.VERCEL),
+    secure: isHttps,
     path: "/",
     maxAge: 60 * 60 * 24 * 30,
   });

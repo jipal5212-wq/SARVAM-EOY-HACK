@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { attachGuestCookie, resolveSpaceActor } from "@/lib/guest";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { attachGuestCookie, getClientIp, resolveSpaceActor } from "@/lib/guest";
+import { checkDualRateLimit } from "@/lib/rate-limit";
 import { addSpaceReaction, FUNNY_EMOJIS, getSpaceByCode, toSpaceView } from "@/lib/spaces";
 
 const schema = z.object({
@@ -13,15 +13,6 @@ export async function POST(
   context: { params: Promise<{ code: string }> }
 ) {
   const { actorId, guestId, isNew } = await resolveSpaceActor(req);
-  const limit = checkRateLimit(`space_emoji:${actorId}`, 15, 60_000);
-  if (!limit.ok) {
-    const retryAfter = Math.max(1, Math.ceil((limit.resetAt - Date.now()) / 1000));
-    return NextResponse.json(
-      { error: "Slow down with the emojis!", resetAt: limit.resetAt },
-      { status: 429, headers: { "Retry-After": String(retryAfter) } }
-    );
-  }
-
   const { code } = await context.params;
   const existing = await getSpaceByCode(code);
   if (!existing) {
@@ -35,7 +26,7 @@ export async function POST(
   const view = toSpaceView(existing, actorId);
   if (!view.timerRunning) {
     return NextResponse.json(
-      { error: "Funny emojis can only be sent while the timer is running." },
+      { error: "Reactions can only be sent while the timer is running." },
       { status: 400 }
     );
   }
@@ -50,9 +41,20 @@ export async function POST(
   const parsed = schema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "Only the approved funny emojis are allowed." },
+      { error: "Only the approved emoji reactions are allowed." },
       { status: 400 }
     );
+  }
+
+  const limit = checkDualRateLimit("space_emoji", actorId, getClientIp(req), 15, 60_000);
+  if (!limit.ok) {
+    const retryAfter = Math.max(1, Math.ceil((limit.resetAt - Date.now()) / 1000));
+    const res = NextResponse.json(
+      { error: "Slow down with reactions!", resetAt: limit.resetAt },
+      { status: 429, headers: { "Retry-After": String(retryAfter) } }
+    );
+    if (isNew) attachGuestCookie(res, guestId, req);
+    return res;
   }
 
   const reaction = await addSpaceReaction(existing.code, {
@@ -60,8 +62,11 @@ export async function POST(
     handle: member.handle,
     emoji: parsed.data.emoji,
   });
+  if (!reaction) {
+    return NextResponse.json({ error: "Timer ended or space closed." }, { status: 400 });
+  }
 
   const res = NextResponse.json({ reaction }, { status: 201 });
-  if (isNew) attachGuestCookie(res, guestId);
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

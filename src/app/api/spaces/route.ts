@@ -24,8 +24,8 @@ const createSchema = z.object({
 export async function GET(req: NextRequest) {
   const { actorId, guestId, isNew } = await resolveSpaceActor(req);
   const spaces = await listSpacesForUser(actorId);
-  const res = NextResponse.json({ spaces });
-  if (isNew) attachGuestCookie(res, guestId);
+  const res = NextResponse.json({ spaces }, { headers: { "Cache-Control": "no-store" } });
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }
 

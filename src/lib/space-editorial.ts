@@ -10,30 +10,42 @@ import {
 const inflightJobs = new Set<string>();
 const pendingForceRefresh = new Set<string>();
 
+export function isSpaceEditorialStale(startedAt?: string | null): boolean {
+  if (!startedAt) return true;
+  const ms = Date.parse(startedAt);
+  if (!Number.isFinite(ms)) return true;
+  return Date.now() - ms > 90_000;
+}
+
 export async function runSpaceEditorialAgent(code: string, force: boolean = false): Promise<void> {
-  const space = await getSpaceByCode(code);
-  if (!space || !space.problem) {
-    return;
-  }
-  const problem = space.problem;
-  const jobKey = `${space.code}:${problem.key}`;
-  if (inflightJobs.has(jobKey)) {
-    if (force) {
-      pendingForceRefresh.add(jobKey);
-    }
-    return;
-  }
-  if (!force && space.editorialStatus === "ready" && space.editorial) {
-    return;
-  }
-
-  inflightJobs.add(jobKey);
-  await setSpaceEditorialResult(space.code, problem.key, {
-    status: "preparing",
-    error: null,
-  });
-
+  let jobKey = "";
+  let spaceCode = code.trim().toUpperCase();
+  let problemKey = "";
   try {
+    const space = await getSpaceByCode(spaceCode);
+    if (!space || !space.problem) {
+      return;
+    }
+    spaceCode = space.code;
+    const problem = space.problem;
+    problemKey = problem.key;
+    jobKey = `${space.code}:${problem.key}`;
+    if (inflightJobs.has(jobKey)) {
+      if (force) {
+        pendingForceRefresh.add(jobKey);
+      }
+      return;
+    }
+    if (!force && space.editorialStatus === "ready" && space.editorial) {
+      return;
+    }
+
+    inflightJobs.add(jobKey);
+    await setSpaceEditorialResult(space.code, problem.key, {
+      status: "preparing",
+      error: null,
+    });
+
     let referenceEditorial = space.officialEditorial ?? null;
     let source: SpaceEditorialSource = referenceEditorial ? "dataset" : "llm";
 
@@ -72,20 +84,21 @@ export async function runSpaceEditorialAgent(code: string, force: boolean = fals
       editorialSource: source,
       error: null,
     });
-  } catch {
-    await setSpaceEditorialResult(space.code, problem.key, {
-      status: "error",
-      error: "Could not prepare editorial notes right now. Click retry to try again.",
-    });
+  } catch (err) {
+    console.error("Space editorial agent error:", err instanceof Error ? err.message : err);
+    if (problemKey) {
+      await setSpaceEditorialResult(spaceCode, problemKey, {
+        status: "error",
+        error: "Could not prepare editorial notes right now. Click retry to try again.",
+      }).catch(() => undefined);
+    }
   } finally {
-    inflightJobs.delete(jobKey);
-    if (pendingForceRefresh.has(jobKey)) {
-      pendingForceRefresh.delete(jobKey);
-      void runSpaceEditorialAgent(space.code, true);
+    if (jobKey) {
+      inflightJobs.delete(jobKey);
+      if (pendingForceRefresh.has(jobKey)) {
+        pendingForceRefresh.delete(jobKey);
+        void runSpaceEditorialAgent(spaceCode, true).catch(() => undefined);
+      }
     }
   }
-}
-
-export function triggerSpaceEditorialAgent(code: string, force: boolean = false): void {
-  void runSpaceEditorialAgent(code, force);
 }

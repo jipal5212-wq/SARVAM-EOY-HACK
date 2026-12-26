@@ -1,9 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { attachGuestCookie, resolveSpaceActor } from "@/lib/guest";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { attachGuestCookie, getClientIp, resolveSpaceActor } from "@/lib/guest";
+import { checkDualRateLimit } from "@/lib/rate-limit";
 import { buildSpaceDiscussPrompt, sarvamChat } from "@/lib/sarvam";
-import { addSpaceMessage, buildSpaceStatementText, getSpaceByCode, toSpaceView } from "@/lib/spaces";
+import {
+  addSpaceAiExchange,
+  addSpaceMessage,
+  buildSpaceStatementText,
+  getSpaceByCode,
+  toSpaceView,
+} from "@/lib/spaces";
 
 const schema = z.object({
   mode: z.enum(["ai", "peer"]).default("ai"),
@@ -12,6 +18,7 @@ const schema = z.object({
   currentCode: z.string().max(60000).optional(),
   isVoice: z.boolean().optional(),
   voiceMode: z.boolean().optional(),
+  problemKey: z.string().max(20).optional(),
 });
 
 export async function POST(
@@ -52,48 +59,59 @@ export async function POST(
     return NextResponse.json({ error: "Write a message first." }, { status: 400 });
   }
 
+  if (parsed.data.problemKey && parsed.data.problemKey !== space.problem.key) {
+    return NextResponse.json({ error: "Problem changed. Refresh and try again." }, { status: 409 });
+  }
+
+  const ip = getClientIp(req);
+  const expectedProblemKey = space.problem.key;
+  const expectedStartedAt = space.startedAt;
+
   if (parsed.data.mode === "peer") {
-    const peerLimit = checkRateLimit(`space_peer:${actorId}`, 30, 60_000);
+    const peerLimit = checkDualRateLimit("space_peer", actorId, ip, 30, 60_000);
     if (!peerLimit.ok) {
       const retryAfter = Math.max(1, Math.ceil((peerLimit.resetAt - Date.now()) / 1000));
-      return NextResponse.json(
+      const res = NextResponse.json(
         { error: "Too many messages. Wait a moment.", resetAt: peerLimit.resetAt },
         { status: 429, headers: { "Retry-After": String(retryAfter) } }
       );
+      if (isNew) attachGuestCookie(res, guestId, req);
+      return res;
     }
-    const message = await addSpaceMessage(space.code, {
-      channel: "peer",
-      userId: actorId,
-      authorHandle: member.handle,
-      role: "user",
-      lang: parsed.data.chatLang,
-      source: parsed.data.isVoice ? "voice" : "text",
-      content: parsed.data.content,
-    });
+    const message = await addSpaceMessage(
+      space.code,
+      {
+        channel: "peer",
+        userId: actorId,
+        authorHandle: member.handle,
+        role: "user",
+        lang: parsed.data.chatLang,
+        source: parsed.data.isVoice ? "voice" : "text",
+        content: parsed.data.content,
+      },
+      expectedProblemKey,
+      expectedStartedAt
+    );
+    if (!message) {
+      return NextResponse.json({ error: "Round changed. Refresh and try again." }, { status: 409 });
+    }
     const res = NextResponse.json({ message }, { status: 201 });
-    if (isNew) attachGuestCookie(res, guestId);
+    if (isNew) attachGuestCookie(res, guestId, req);
     return res;
   }
 
-  const limit = checkRateLimit(`space_ai:${actorId}`, 20, 60_000);
+  const limit = checkDualRateLimit("space_ai", actorId, ip, 24, 60_000);
   if (!limit.ok) {
     const retryAfter = Math.max(1, Math.ceil((limit.resetAt - Date.now()) / 1000));
-    return NextResponse.json(
+    const res = NextResponse.json(
       { error: "Too many AI messages. Wait a moment.", resetAt: limit.resetAt },
       { status: 429, headers: { "Retry-After": String(retryAfter) } }
     );
+    if (isNew) attachGuestCookie(res, guestId, req);
+    return res;
   }
 
-  const userMessage = await addSpaceMessage(space.code, {
-    channel: "ai",
-    userId: actorId,
-    authorHandle: member.handle,
-    role: "user",
-    lang: parsed.data.chatLang,
-    source: parsed.data.isVoice ? "voice" : "text",
-    content: parsed.data.content,
-  });
-
+  const isVoiceMode = Boolean(parsed.data.voiceMode);
   const history = space.messages
     .filter((m) => m.channel === "ai" && m.userId === actorId)
     .slice(-10)
@@ -112,7 +130,7 @@ export async function POST(
       elapsedMinutes: view.elapsedMinutes,
       chatLang: parsed.data.chatLang,
       solved: view.timerEnded,
-      voiceMode: Boolean(parsed.data.voiceMode),
+      voiceMode: isVoiceMode,
     },
     space.editorial
   );
@@ -124,23 +142,47 @@ export async function POST(
         ...history,
         { role: "user", content: parsed.data.content },
       ],
-      { model: "sarvam-105b-conversations", temperature: 0.6 }
+      {
+        model: "sarvam-105b-conversations",
+        temperature: isVoiceMode ? 0.55 : 0.6,
+        maxTokens: isVoiceMode ? 160 : 550,
+        timeoutMs: isVoiceMode ? 14000 : 18000,
+      }
     );
 
-    const assistantMessage = await addSpaceMessage(space.code, {
-      channel: "ai",
-      userId: actorId,
-      authorHandle: "Sarvam Dost",
-      role: "assistant",
-      lang: parsed.data.chatLang,
-      source: "text",
-      content: reply,
-    });
+    const saved = await addSpaceAiExchange(
+      space.code,
+      {
+        channel: "ai",
+        userId: actorId,
+        authorHandle: member.handle,
+        role: "user",
+        lang: parsed.data.chatLang,
+        source: parsed.data.isVoice ? "voice" : "text",
+        content: parsed.data.content,
+      },
+      {
+        channel: "ai",
+        userId: actorId,
+        authorHandle: "Sarvam Dost",
+        role: "assistant",
+        lang: parsed.data.chatLang,
+        source: isVoiceMode ? "voice" : "text",
+        content: reply,
+      },
+      expectedProblemKey,
+      expectedStartedAt
+    );
 
-    const res = NextResponse.json({ userMessage, assistantMessage }, { status: 201 });
-    if (isNew) attachGuestCookie(res, guestId);
+    if (!saved) {
+      return NextResponse.json({ error: "Round changed while replying." }, { status: 409 });
+    }
+
+    const res = NextResponse.json(saved, { status: 201 });
+    if (isNew) attachGuestCookie(res, guestId, req);
     return res;
-  } catch {
+  } catch (err) {
+    console.error("Space discuss error:", err instanceof Error ? err.message : err);
     return NextResponse.json({ error: "Could not reach Sarvam AI right now." }, { status: 502 });
   }
 }

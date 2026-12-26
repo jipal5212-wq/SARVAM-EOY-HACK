@@ -7,84 +7,81 @@ const LANGUAGE_IDS: Record<Language, number> = {
   java: 62,
 };
 
+interface Judge0Response {
+  stdout?: string | null;
+  stderr?: string | null;
+  compile_output?: string | null;
+  time?: string | null;
+  memory?: number | null;
+  status?: {
+    id: number;
+    description: string;
+  };
+}
+
 function encodeBase64(value: string): string {
   return Buffer.from(value, "utf8").toString("base64");
 }
 
-function decodeBase64(value?: string | null): string {
+function decodeBase64(value: string | null | undefined): string {
   if (!value) {
     return "";
   }
   return Buffer.from(value, "base64").toString("utf8");
 }
 
-export function getJudge0LanguageId(language: Language): number {
-  return LANGUAGE_IDS[language];
-}
-
-export async function runCodeWithJudge0(params: {
+export async function runCodeWithJudge0(input: {
   language: Language;
   sourceCode: string;
   stdin: string;
 }): Promise<Judge0Result> {
   const baseUrl = getJudge0ApiUrl();
   const apiKey = getJudge0ApiKey();
-  const url = `${baseUrl}/submissions?base64_encoded=true&wait=true`;
-
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    Accept: "application/json",
   };
-
   if (apiKey) {
-    if (baseUrl.includes("rapidapi")) {
-      headers["X-RapidAPI-Key"] = apiKey;
-      headers["X-RapidAPI-Host"] = new URL(baseUrl).host;
-    } else {
-      headers["X-Auth-Token"] = apiKey;
+    headers["X-RapidAPI-Key"] = apiKey;
+    try {
+      const host = new URL(baseUrl).host;
+      if (host.includes("rapidapi")) {
+        headers["X-RapidAPI-Host"] = host;
+      }
+    } catch {
+      throw new Error("JUDGE0_API_URL is invalid.");
     }
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
+  const timer = setTimeout(() => controller.abort(), 14000);
 
   try {
-    const response = await fetch(url, {
+    const res = await fetch(`${baseUrl}/submissions?base64_encoded=true&wait=true`, {
       method: "POST",
       headers,
-      signal: controller.signal,
       body: JSON.stringify({
-        language_id: LANGUAGE_IDS[params.language],
-        source_code: encodeBase64(params.sourceCode),
-        stdin: encodeBase64(params.stdin),
+        language_id: LANGUAGE_IDS[input.language],
+        source_code: encodeBase64(input.sourceCode),
+        stdin: encodeBase64(input.stdin),
+        cpu_time_limit: 5,
+        memory_limit: 262144,
       }),
+      signal: controller.signal,
     });
 
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => "");
-      throw new Error(`Judge0 request failed (${response.status}): ${errorText.slice(0, 200)}`);
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(`Judge0 failed (${res.status}): ${errText.slice(0, 200)}`);
     }
 
-    const data = (await response.json()) as {
-      stdout?: string | null;
-      stderr?: string | null;
-      compile_output?: string | null;
-      message?: string | null;
-      time?: string | null;
-      memory?: number | null;
-      status?: { id?: number; description?: string };
-    };
-
+    const data = (await res.json()) as Judge0Response;
     const statusId = data.status?.id ?? 0;
     const statusDescription = data.status?.description ?? "Unknown";
-    const stdout = decodeBase64(data.stdout);
-    const stderr = decodeBase64(data.stderr) || decodeBase64(data.message);
-    const compileOutput = decodeBase64(data.compile_output);
 
     return {
-      stdout,
-      stderr,
-      compileOutput,
+      stdout: decodeBase64(data.stdout),
+      stderr: decodeBase64(data.stderr),
+      compileOutput: decodeBase64(data.compile_output),
       statusId,
       statusDescription,
       time: data.time ?? null,

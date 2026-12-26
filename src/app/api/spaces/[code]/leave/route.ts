@@ -8,8 +8,11 @@ export async function POST(
 ) {
   const { actorId, guestId, isNew } = await resolveSpaceActor(req);
   const { code } = await context.params;
-  await leaveSpace(code, actorId);
+  const left = await leaveSpace(code, actorId);
+  if (!left) {
+    return NextResponse.json({ error: "Space not found or already left." }, { status: 404 });
+  }
   const res = NextResponse.json({ ok: true });
-  if (isNew) attachGuestCookie(res, guestId);
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

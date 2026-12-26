@@ -4,8 +4,11 @@ import { useEffect, useRef, useState } from "react";
 import {
   AudioLines,
   BookOpen,
+  Check,
+  Copy,
   Flag,
   Lightbulb,
+  Loader2,
   Lock,
   MessageSquare,
   Mic,
@@ -16,7 +19,8 @@ import {
   VolumeX,
 } from "lucide-react";
 import {
-  base64WavToBlobUrl,
+  base64AudioToBlobUrl,
+  getSharedAudio,
   LiveVoiceOverlay,
   toSpeakableText,
   unlockVoiceAudio,
@@ -31,6 +35,7 @@ interface SoloAiPanelProps {
   onRefresh: () => Promise<void>;
   onApplySolo: (next: SoloView) => void;
   onGiveUp: () => Promise<void>;
+  onRetryNotes: () => Promise<void>;
 }
 
 const HINT_META: Array<{ level: 1 | 2 | 3; title: string; subtitle: string }> = [
@@ -39,7 +44,16 @@ const HINT_META: Array<{ level: 1 | 2 | 3; title: string; subtitle: string }> = 
   { level: 3, title: "Hint 3 · Outline", subtitle: "Approach & complexity, no code" },
 ];
 
-export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveUp }: SoloAiPanelProps) {
+const LANG_KEY = "fcp-chat-lang";
+
+export function SoloAiPanel({
+  solo,
+  currentCode,
+  onRefresh,
+  onApplySolo,
+  onGiveUp,
+  onRetryNotes,
+}: SoloAiPanelProps) {
   const [tab, setTab] = useState<"hints" | "discuss" | "solution">("hints");
   const [givingUp, setGivingUp] = useState(false);
   const [chatLang, setChatLang] = useState<ChatLang>("hinglish");
@@ -53,14 +67,58 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [togglingDemo, setTogglingDemo] = useState(false);
   const [liveVoiceOpen, setLiveVoiceOpen] = useState(false);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [copiedSolution, setCopiedSolution] = useState(false);
   const audioUrlRef = useRef<string | null>(null);
+  const speakAbortRef = useRef<AbortController | null>(null);
+  const speakSeqRef = useRef(0);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(LANG_KEY);
+      if (saved === "hinglish" || saved === "hindi" || saved === "english") {
+        setChatLang(saved);
+      }
+    } catch {
+      return;
+    }
+  }, []);
+
+  const changeLang = (next: ChatLang) => {
+    setChatLang(next);
+    try {
+      window.localStorage.setItem(LANG_KEY, next);
+    } catch {
+      return;
+    }
+  };
+
+  const stopAudio = () => {
+    speakSeqRef.current += 1;
+    if (speakAbortRef.current) {
+      speakAbortRef.current.abort();
+      speakAbortRef.current = null;
+    }
+    const el = typeof window !== "undefined" ? getSharedAudio() : null;
+    if (el) {
+      el.onended = null;
+      el.onerror = null;
+      el.pause();
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+    setSpeakingId(null);
+  };
+
+  useEffect(() => {
+    stopAudio();
+    setLiveVoiceOpen(false);
     setLocalHints([]);
     setHintError(null);
     setChatError(null);
+    setDraft("");
     if (!solo.gaveUp) {
       setTab((prev) => (prev === "solution" ? "hints" : prev));
     }
@@ -73,15 +131,14 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
   }, [solo.gaveUp]);
 
   useEffect(() => {
-    if (listRef.current) {
+    if (tab === "discuss" && !liveVoiceOpen && listRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
-  }, [solo.messages.length]);
+  }, [liveVoiceOpen, solo.messages.length, tab, sending]);
 
   useEffect(() => {
     return () => {
-      if (audioRef.current) audioRef.current.pause();
-      if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+      stopAudio();
     };
   }, []);
 
@@ -107,10 +164,14 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ demoUnlocked: nextUnlocked }),
       });
-      if (res.ok) {
-        const data = (await res.json()) as { solo: SoloView };
-        onApplySolo(data.solo);
+      const data = (await res.json().catch(() => ({}))) as { solo?: SoloView; error?: string };
+      if (!res.ok || !data.solo) {
+        setHintError(data.error || "Could not update unlock state.");
+        return;
       }
+      onApplySolo(data.solo);
+    } catch {
+      setHintError("Network error while unlocking.");
     } finally {
       setTogglingDemo(false);
     }
@@ -123,32 +184,25 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
       const res = await fetch("/api/solo/hint", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ level, chatLang, currentCode }),
+        body: JSON.stringify({
+          level,
+          chatLang,
+          currentCode,
+          problemKey: solo.problem?.key,
+        }),
       });
-      const data = (await res.json()) as { hint?: SoloHint; error?: string };
+      const data = (await res.json().catch(() => ({}))) as { hint?: SoloHint; error?: string };
       if (!res.ok || !data.hint) {
         setHintError(data.error || "Could not load hint.");
         return;
       }
       setLocalHints((prev) => [...prev.filter((h) => h.level !== level), data.hint!]);
       await onRefresh();
+    } catch {
+      setHintError("Network error while fetching hint.");
     } finally {
       setHintLoading(null);
     }
-  };
-
-  const stopAudio = () => {
-    if (audioRef.current) {
-      audioRef.current.onended = null;
-      audioRef.current.onerror = null;
-      audioRef.current.pause();
-      audioRef.current = null;
-    }
-    if (audioUrlRef.current) {
-      URL.revokeObjectURL(audioUrlRef.current);
-      audioUrlRef.current = null;
-    }
-    setSpeakingId(null);
   };
 
   const speakText = async (msgId: string, text: string) => {
@@ -156,33 +210,54 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
       stopAudio();
       return;
     }
+    unlockVoiceAudio();
     stopAudio();
+    const mySeq = speakSeqRef.current;
+    const controller = new AbortController();
+    speakAbortRef.current = controller;
     setSpeakingId(msgId);
+    setChatError(null);
     try {
       const spoken = toSpeakableText(text);
+      if (!spoken) {
+        stopAudio();
+        return;
+      }
       const res = await fetch("/api/ai/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: spoken, chatLang }),
+        signal: controller.signal,
       });
-      if (!res.ok) {
-        setSpeakingId(null);
+      if (mySeq !== speakSeqRef.current) return;
+      const data = (await res.json().catch(() => ({}))) as {
+        audioBase64?: string;
+        mimeType?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.audioBase64) {
+        setChatError(data.error || "Could not play audio reply.");
+        stopAudio();
         return;
       }
-      const data = (await res.json()) as { audioBase64?: string };
-      if (!data.audioBase64) {
-        setSpeakingId(null);
-        return;
-      }
-      const url = base64WavToBlobUrl(data.audioBase64);
+      const url = base64AudioToBlobUrl(data.audioBase64, data.mimeType || "audio/mpeg");
       audioUrlRef.current = url;
-      const audio = new Audio(url);
-      audioRef.current = audio;
-      audio.onended = () => stopAudio();
-      audio.onerror = () => stopAudio();
+      const audio = getSharedAudio();
+      audio.muted = false;
+      audio.src = url;
+      audio.onended = () => {
+        if (mySeq === speakSeqRef.current) stopAudio();
+      };
+      audio.onerror = () => {
+        if (mySeq === speakSeqRef.current) stopAudio();
+      };
       await audio.play();
-    } catch {
-      stopAudio();
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (mySeq === speakSeqRef.current) {
+        setChatError("Audio playback blocked. Tap Play again.");
+        stopAudio();
+      }
     }
   };
 
@@ -195,9 +270,15 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
       const res = await fetch("/api/solo/discuss", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: clean, chatLang, currentCode, isVoice: false }),
+        body: JSON.stringify({
+          content: clean,
+          chatLang,
+          currentCode,
+          problemKey: solo.problem?.key,
+          isVoice: false,
+        }),
       });
-      const data = (await res.json()) as {
+      const data = (await res.json().catch(() => ({}))) as {
         assistantMessage?: SoloMessage;
         error?: string;
       };
@@ -210,6 +291,8 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
       if (autoSpeak && data.assistantMessage) {
         void speakText(data.assistantMessage.id, data.assistantMessage.content);
       }
+    } catch {
+      setChatError("Network error. Please try sending again.");
     } finally {
       setSending(false);
     }
@@ -218,17 +301,44 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
   const openLiveVoice = () => {
     unlockVoiceAudio();
     stopAudio();
+    setTab("discuss");
     setLiveVoiceOpen(true);
+  };
+
+  const handleCopySolution = async () => {
+    if (!solo.solution) return;
+    const text = [
+      solo.solution.summary,
+      solo.solution.observations.map((o) => `- ${o}`).join("\n"),
+      solo.solution.algorithm,
+      solo.solution.complexity,
+      solo.solution.pitfalls.map((p) => `- ${p}`).join("\n"),
+      solo.solution.officialEditorial ?? "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedSolution(true);
+      setTimeout(() => setCopiedSolution(false), 1500);
+    } catch {
+      return;
+    }
   };
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--surface)]">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5">
-        <div className="flex items-center gap-1">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 overflow-x-auto overflow-y-hidden border-b border-[var(--border)] px-3 whitespace-nowrap">
+        <div role="tablist" aria-label="Tutor panel" className="flex shrink-0 items-center gap-1">
           <button
             type="button"
-            onClick={() => setTab("hints")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+            role="tab"
+            aria-selected={tab === "hints"}
+            onClick={() => {
+              setLiveVoiceOpen(false);
+              setTab("hints");
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
               tab === "hints"
                 ? "bg-[var(--surface-subtle)] text-[var(--accent)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text)]"
@@ -237,29 +347,44 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
             {solo.hintsUnlocked ? <Lightbulb className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
             Hints
             {!solo.hintsUnlocked && (
-              <span className="font-mono text-[11px]">{formatClock(solo.secondsToHints)}</span>
+              <span className="font-mono text-[10px] tabular-nums">
+                {formatClock(solo.secondsToHints)}
+              </span>
             )}
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === "discuss"}
             onClick={() => setTab("discuss")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+            className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
               tab === "discuss"
                 ? "bg-[var(--surface-subtle)] text-[var(--accent)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text)]"
             }`}
           >
-            {solo.discussUnlocked ? <MessageSquare className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-            Voice &amp; Discuss
+            {solo.discussUnlocked ? (
+              <MessageSquare className="h-3.5 w-3.5" />
+            ) : (
+              <Lock className="h-3.5 w-3.5" />
+            )}
+            Discuss
             {!solo.discussUnlocked && (
-              <span className="font-mono text-[11px]">{formatClock(solo.secondsToDiscuss)}</span>
+              <span className="font-mono text-[10px] tabular-nums">
+                {formatClock(solo.secondsToDiscuss)}
+              </span>
             )}
           </button>
           {solo.gaveUp && (
             <button
               type="button"
-              onClick={() => setTab("solution")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+              role="tab"
+              aria-selected={tab === "solution"}
+              onClick={() => {
+                setLiveVoiceOpen(false);
+                setTab("solution");
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
                 tab === "solution"
                   ? "bg-[var(--surface-subtle)] text-[var(--success)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text)]"
@@ -271,50 +396,113 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void toggleDemoUnlock(!solo.demoUnlocked)}
-            disabled={togglingDemo || !solo.problem}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
-              solo.demoUnlocked
-                ? "border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:text-[var(--text)]"
-            }`}
-            title="Test Sarvam hints, STT, LLM, and TTS without waiting 30 minutes"
-          >
-            {solo.demoUnlocked ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
-            {solo.demoUnlocked ? "Demo unlocked" : "Unlock now (demo)"}
-          </button>
-          <select
-            value={chatLang}
-            onChange={(e) => setChatLang(e.target.value as ChatLang)}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {tab === "discuss" && solo.discussUnlocked && !liveVoiceOpen && (
+            <>
+              <button
+                type="button"
+                onClick={openLiveVoice}
+                className="ed-btn-accent inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition"
+              >
+                <AudioLines className="h-3 w-3" />
+                Voice
+              </button>
+              <button
+                type="button"
+                onClick={() => setAutoSpeak((v) => !v)}
+                aria-label={autoSpeak ? "Mute auto-speak" : "Enable auto-speak"}
+                title={autoSpeak ? "Auto-speak on" : "Auto-speak off"}
+                className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text)]"
+              >
+                {autoSpeak ? (
+                  <Volume2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                ) : (
+                  <VolumeX className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </>
+          )}
+
+          {!solo.gaveUp && !solo.demoUnlocked && solo.problem && (
+            <button
+              type="button"
+              onClick={() => void toggleDemoUnlock(true)}
+              disabled={togglingDemo}
+              className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-muted)] transition hover:text-[var(--text)] disabled:opacity-50"
+              title="Skip the practice timer and open hints & voice immediately"
+            >
+              <Unlock className="h-2.5 w-2.5" />
+              Unlock early
+            </button>
+          )}
+
+          <div
+            role="group"
             aria-label="Tutor language"
-            className="rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-1 text-xs text-[var(--text)] outline-none"
+            className="inline-flex rounded border border-[var(--border)] bg-[var(--surface-subtle)] p-0.5 text-[10px]"
           >
-            <option value="hinglish">Hinglish</option>
-            <option value="hindi">Hindi</option>
-            <option value="english">English</option>
-          </select>
+            {(
+              [
+                ["hinglish", "Hin+En"],
+                ["hindi", "HI"],
+                ["english", "EN"],
+              ] as Array<[ChatLang, string]>
+            ).map(([code, label]) => (
+              <button
+                key={code}
+                type="button"
+                onClick={() => changeLang(code)}
+                className={`rounded px-1.5 py-0.5 font-medium transition ${
+                  chatLang === code
+                    ? "bg-[var(--surface)] text-[var(--text)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
       {tab === "solution" && solo.gaveUp ? (
-        <div className="flex-1 overflow-y-auto p-4">
+        <div className="flex-1 overflow-y-auto p-3.5">
           {!solo.solution ? (
-            <div className="ed-subtle rounded-xl p-4 text-xs text-[var(--text-muted)]">
-              {solo.editorialStatus === "preparing"
-                ? "Preparing the editorial & solution breakdown…"
-                : "No editorial cached yet. Ask Sarvam Dost directly in the Voice & Discuss tab."}
+            <div className="ed-subtle flex items-center justify-between gap-3 rounded-xl p-3.5 text-xs text-[var(--text-muted)]">
+              <span>
+                {solo.editorialStatus === "preparing"
+                  ? "Preparing editorial breakdown…"
+                  : "Editorial notes unavailable right now. Ask Sarvam Dost in Discuss."}
+              </span>
+              {solo.editorialStatus === "error" && (
+                <button
+                  type="button"
+                  onClick={() => void onRetryNotes()}
+                  className="shrink-0 font-medium text-[var(--accent)] hover:underline"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           ) : (
-            <div
-              className="space-y-4 text-[14.5px] leading-[1.62] text-[var(--text)]"
-              style={{ fontFamily: 'Georgia, "Times New Roman", Cambria, serif' }}
-            >
+            <div className="space-y-3 font-serif text-[14.5px] leading-[1.62] text-[var(--text)]">
+              <div className="flex justify-end font-sans">
+                <button
+                  type="button"
+                  onClick={() => void handleCopySolution()}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)]"
+                >
+                  {copiedSolution ? (
+                    <Check className="h-3 w-3 text-[var(--success)]" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  {copiedSolution ? "Copied" : "Copy notes"}
+                </button>
+              </div>
               {solo.solution.summary && (
-                <div className="ed-subtle rounded-xl p-3.5">
-                  <p className="font-sans text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                <div className="ed-subtle rounded-xl p-3">
+                  <p className="font-sans text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
                     Summary
                   </p>
                   <div className="mt-1.5">
@@ -323,8 +511,8 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
                 </div>
               )}
               {solo.solution.observations.length > 0 && (
-                <div className="ed-subtle rounded-xl p-3.5">
-                  <p className="font-sans text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                <div className="ed-subtle rounded-xl p-3">
+                  <p className="font-sans text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
                     Key observations
                   </p>
                   <ul className="mt-1.5 list-disc space-y-1.5 pl-5">
@@ -337,8 +525,8 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
                 </div>
               )}
               {solo.solution.algorithm && (
-                <div className="ed-subtle rounded-xl p-3.5">
-                  <p className="font-sans text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                <div className="ed-subtle rounded-xl p-3">
+                  <p className="font-sans text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
                     Approach
                   </p>
                   <div className="mt-1.5">
@@ -347,8 +535,8 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
                 </div>
               )}
               {solo.solution.complexity && (
-                <div className="ed-subtle rounded-xl p-3.5">
-                  <p className="font-sans text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                <div className="ed-subtle rounded-xl p-3">
+                  <p className="font-sans text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
                     Complexity
                   </p>
                   <div className="mt-1.5">
@@ -357,9 +545,9 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
                 </div>
               )}
               {solo.solution.pitfalls.length > 0 && (
-                <div className="ed-subtle rounded-xl p-3.5">
-                  <p className="font-sans text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-                    Pitfalls &amp; edge cases
+                <div className="ed-subtle rounded-xl p-3">
+                  <p className="font-sans text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                    Edge cases
                   </p>
                   <ul className="mt-1.5 list-disc space-y-1.5 pl-5">
                     {solo.solution.pitfalls.map((p, idx) => (
@@ -371,10 +559,10 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
                 </div>
               )}
               {solo.solution.officialEditorial && (
-                <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] p-4">
-                  <p className="mb-2 font-sans text-[11px] font-semibold uppercase tracking-wide text-[var(--accent)]">
+                <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)]/60 p-3.5">
+                  <p className="mb-2 font-sans text-[10px] font-semibold uppercase tracking-wide text-[var(--accent)]">
                     {solo.editorialSource === "web_search"
-                      ? "Editorial reference (Sarvam web search)"
+                      ? "Editorial reference (web search)"
                       : "Official editorial"}
                   </p>
                   <CfRichBlock text={solo.solution.officialEditorial} blockKey="sol-off" />
@@ -384,15 +572,19 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
           )}
         </div>
       ) : tab === "hints" ? (
-        <div className="flex-1 overflow-y-auto p-3.5">
+        <div className="flex-1 overflow-y-auto p-3">
           {!solo.hintsUnlocked ? (
             <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-4 text-sm">
               <p className="font-medium text-[var(--text)]">Hints unlock at 20:00</p>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
-                Time left: <span className="font-mono text-[var(--text)]">{formatClock(solo.secondsToHints)}</span>.
+                Time left:{" "}
+                <span className="font-mono tabular-nums text-[var(--text)]">
+                  {formatClock(solo.secondsToHints)}
+                </span>
+                .
                 {solo.editorialReady
-                  ? " Sarvam's internal editorial notes are already ready."
-                  : " Sarvam is preparing internal editorial notes in the background."}
+                  ? " Tutor notes are ready."
+                  : " Preparing notes in background."}
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <button
@@ -410,14 +602,17 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
                   className="ed-btn-accent inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition"
                 >
                   <Unlock className="h-3 w-3" />
-                  Unlock hints (demo)
+                  Reveal hints now
                 </button>
               </div>
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               {hintError && (
-                <p className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+                <p
+                  role="alert"
+                  className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]"
+                >
                   {hintError}
                 </p>
               )}
@@ -435,17 +630,14 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
                           type="button"
                           onClick={() => void requestHint(item.level)}
                           disabled={hintLoading !== null}
-                          className="ed-btn-accent shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition disabled:opacity-50"
+                          className="ed-btn-accent shrink-0 rounded-lg px-3 py-1 text-xs font-medium transition disabled:opacity-50"
                         >
                           {hintLoading === item.level ? "Thinking…" : "Reveal"}
                         </button>
                       )}
                     </div>
                     {existing && (
-                      <div
-                        className="mt-2.5 text-[14.5px] leading-[1.6] text-[var(--text)]"
-                        style={{ fontFamily: 'Georgia, "Times New Roman", Cambria, serif' }}
-                      >
+                      <div className="mt-2 font-serif text-[14.5px] leading-[1.6] text-[var(--text)]">
                         <CfRichBlock text={existing.content} blockKey={`hint-${item.level}`} />
                       </div>
                     )}
@@ -456,11 +648,15 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
           )}
         </div>
       ) : !solo.discussUnlocked ? (
-        <div className="flex-1 p-3.5">
+        <div className="flex-1 p-3">
           <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-4 text-sm">
-            <p className="font-medium text-[var(--text)]">Voice &amp; discussion unlocks at 30:00</p>
+            <p className="font-medium text-[var(--text)]">Discuss &amp; voice unlock at 30:00</p>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
-              Time left: <span className="font-mono text-[var(--text)]">{formatClock(solo.secondsToDiscuss)}</span>. Powered by Sarvam Saaras STT, Sarvam 105B LLM, and Bulbul TTS.
+              Time left:{" "}
+              <span className="font-mono tabular-nums text-[var(--text)]">
+                {formatClock(solo.secondsToDiscuss)}
+              </span>
+              . Talk through your approach in Hinglish, Hindi, or English.
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <button
@@ -478,135 +674,121 @@ export function SoloAiPanel({ solo, currentCode, onRefresh, onApplySolo, onGiveU
                 className="ed-btn-accent inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition"
               >
                 <Unlock className="h-3 w-3" />
-                Unlock voice (demo)
+                Open voice now
               </button>
             </div>
           </div>
         </div>
+      ) : liveVoiceOpen ? (
+        <LiveVoiceOverlay
+          open={liveVoiceOpen}
+          onClose={() => setLiveVoiceOpen(false)}
+          discussUrl="/api/solo/discuss"
+          problemLabel={solo.problem?.key ?? "Solo"}
+          problemKey={solo.problem?.key}
+          chatLang={chatLang}
+          currentCode={currentCode}
+          onTurnComplete={onRefresh}
+        />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-1.5 text-[11px] text-[var(--text-muted)]">
-            <span className="truncate">
-              {solo.gaveUp ? "Solution unlocked · Sarvam Dost" : "Sarvam 105B · Saaras · Bulbul"}
-            </span>
-            <div className="flex shrink-0 items-center gap-3">
-              <button
-                type="button"
-                onClick={openLiveVoice}
-                className="ed-btn-accent inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition"
-              >
-                <AudioLines className="h-3.5 w-3.5" />
-                Live Voice
-              </button>
-              <button
-                type="button"
-                onClick={() => setAutoSpeak((v) => !v)}
-                className="inline-flex items-center gap-1 transition hover:text-[var(--text)]"
-              >
-                {autoSpeak ? <Volume2 className="h-3.5 w-3.5 text-[var(--accent)]" /> : <VolumeX className="h-3.5 w-3.5" />}
-                <span>{autoSpeak ? "Voice on" : "Muted"}</span>
-              </button>
-            </div>
+          <div ref={listRef} className="flex-1 divide-y divide-[var(--border)] overflow-y-auto px-3">
+            {solo.messages.length === 0 ? (
+              <p className="py-6 text-center text-xs text-[var(--text-muted)]">
+                Click <span className="font-medium text-[var(--text)]">Voice</span> to talk live, or type a question below.
+              </p>
+            ) : (
+              solo.messages.map((msg) => (
+                <div key={msg.id} className="py-2.5 text-sm">
+                  <div className="mb-1 flex items-center justify-between text-[11px]">
+                    <span
+                      className={
+                        msg.role === "assistant"
+                          ? "font-semibold text-[var(--accent)]"
+                          : "font-medium text-[var(--text-muted)]"
+                      }
+                    >
+                      {msg.role === "assistant"
+                        ? "Sarvam Dost"
+                        : `You${msg.source === "voice" ? " · voice" : ""}`}
+                    </span>
+                    {msg.role === "assistant" && (
+                      <button
+                        type="button"
+                        onClick={() => void speakText(msg.id, msg.content)}
+                        className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text)]"
+                      >
+                        {speakingId === msg.id ? (
+                          <Square className="h-3 w-3" />
+                        ) : (
+                          <Volume2 className="h-3 w-3" />
+                        )}
+                        <span>{speakingId === msg.id ? "Stop" : "Play"}</span>
+                      </button>
+                    )}
+                  </div>
+                  {msg.role === "assistant" ? (
+                    <div className="font-serif text-[14.5px] leading-[1.6] text-[var(--text)]">
+                      <CfRichBlock text={msg.content} blockKey={`msg-${msg.id}`} />
+                    </div>
+                  ) : (
+                    <p className="whitespace-pre-wrap leading-relaxed text-[var(--text)]">
+                      {msg.content}
+                    </p>
+                  )}
+                </div>
+              ))
+            )}
+            {sending && (
+              <div className="flex items-center gap-2 py-2.5 text-xs text-[var(--text-muted)]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                Sarvam Dost is thinking…
+              </div>
+            )}
           </div>
 
-          {liveVoiceOpen ? (
-            <LiveVoiceOverlay
-              open={liveVoiceOpen}
-              onClose={() => setLiveVoiceOpen(false)}
-              discussUrl="/api/solo/discuss"
-              problemLabel={solo.problem?.key ?? "Solo"}
-              chatLang={chatLang}
-              onChatLangChange={setChatLang}
-              currentCode={currentCode}
-              onTurnComplete={onRefresh}
-            />
-          ) : (
-            <>
-              <div ref={listRef} className="flex-1 space-y-2.5 overflow-y-auto p-3">
-                {solo.messages.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-[var(--text-muted)]">
-                    Click Live Voice to talk naturally in Hinglish, Hindi, or English—or type below.
-                  </p>
-                ) : (
-                  solo.messages.map((msg) => (
-                    <div
-                      key={msg.id}
-                      className={`rounded-xl border border-[var(--border)] px-3 py-2.5 text-sm ${
-                        msg.role === "assistant" ? "bg-[var(--surface-subtle)]" : "bg-[var(--surface)]"
-                      }`}
-                    >
-                      <div className="mb-1 flex items-center justify-between text-[11px]">
-                        <span className={msg.role === "assistant" ? "font-medium text-[var(--accent)]" : "font-medium text-[var(--text-muted)]"}>
-                          {msg.role === "assistant" ? "Sarvam Dost" : `You${msg.source === "voice" ? " · voice" : ""}`}
-                        </span>
-                        {msg.role === "assistant" && (
-                          <button
-                            type="button"
-                            onClick={() => void speakText(msg.id, msg.content)}
-                            className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text)]"
-                          >
-                            {speakingId === msg.id ? <Square className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
-                            <span>{speakingId === msg.id ? "Stop" : "Play"}</span>
-                          </button>
-                        )}
-                      </div>
-                      {msg.role === "assistant" ? (
-                        <div
-                          className="text-[14.5px] leading-[1.6] text-[var(--text)]"
-                          style={{ fontFamily: 'Georgia, "Times New Roman", Cambria, serif' }}
-                        >
-                          <CfRichBlock text={msg.content} blockKey={`msg-${msg.id}`} />
-                        </div>
-                      ) : (
-                        <p className="whitespace-pre-wrap leading-relaxed text-[var(--text)]">
-                          {msg.content}
-                        </p>
-                      )}
-                    </div>
-                  ))
-                )}
-              </div>
-
-              {chatError && (
-                <p className="mx-3 mb-2 rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-1.5 text-xs text-[var(--danger)]">
-                  {chatError}
-                </p>
-              )}
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void sendMessage(draft);
-                }}
-                className="flex items-center gap-2 border-t border-[var(--border)] p-2.5"
-              >
-                <button
-                  type="button"
-                  onClick={openLiveVoice}
-                  aria-label="Start live duplex voice chat"
-                  title="Start live voice chat with Sarvam Dost"
-                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
-                >
-                  <Mic className="h-4 w-4" />
-                </button>
-                <input
-                  type="text"
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder="Explain your approach or ask where it fails…"
-                  className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--text-soft)] outline-none focus:border-[var(--accent)]"
-                />
-                <button
-                  type="submit"
-                  disabled={sending || !draft.trim()}
-                  aria-label="Send message"
-                  className="ed-btn-accent inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition disabled:opacity-50"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                </button>
-              </form>
-            </>
+          {chatError && (
+            <p
+              role="alert"
+              className="mx-3 mb-2 rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-1.5 text-xs text-[var(--danger)]"
+            >
+              {chatError}
+            </p>
           )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void sendMessage(draft);
+            }}
+            className="flex items-center gap-2 border-t border-[var(--border)] p-2"
+          >
+            <button
+              type="button"
+              onClick={openLiveVoice}
+              aria-label="Start live duplex voice chat"
+              title="Start live voice chat"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
+            >
+              <Mic className="h-4 w-4" />
+            </button>
+            <input
+              type="text"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              aria-label="Message Sarvam Dost"
+              placeholder="Explain your approach or ask where it fails…"
+              className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1.5 text-sm text-[var(--text)] placeholder:text-[var(--text-soft)]"
+            />
+            <button
+              type="submit"
+              disabled={sending || !draft.trim()}
+              aria-label="Send message"
+              className="ed-btn-accent inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition disabled:opacity-50"
+            >
+              {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+            </button>
+          </form>
         </div>
       )}
     </div>

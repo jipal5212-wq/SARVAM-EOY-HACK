@@ -1,6 +1,7 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { Check, Copy } from "lucide-react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 
@@ -33,7 +34,7 @@ function renderKatex(expr: string, displayMode: boolean, key: string): ReactNode
 function upgradeBareMathToken(text: string, prefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   const bareMathRe =
-    /(?<![A-Za-z0-9_\\/`$])([A-Za-z]_(?:\{[^{}\n]{1,12}\}|[A-Za-z0-9]{1,2})|\d+\^(?:\{[^{}\n]{1,12}\}|[A-Za-z0-9]{1,2})|[A-Za-z]\^(?:\{[^{}\n]{1,12}\}|[A-Za-z0-9]{1,2}))(?![A-Za-z0-9_])/g;
+    /(?<![A-Za-z0-9_\\/`$])([a-zA-Z]_(?:\{[^{}\n]{1,12}\}|[0-9ijkmn])|\d+\^(?:\{[^{}\n]{1,12}\}|[A-Za-z0-9]{1,2}))(?![A-Za-z0-9_])/g;
   let last = 0;
   let m: RegExpExecArray | null;
   let idx = 0;
@@ -54,7 +55,7 @@ function upgradeBareMathToken(text: string, prefix: string): ReactNode[] {
 export function renderCfInline(text: string, prefix: string): ReactNode[] {
   const parts: ReactNode[] = [];
   const tokenRe =
-    /\$\$\$([\s\S]*?)\$\$\$|\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)|\$([^$\n]+?)\$|\*\*([^*]+)\*\*|`([^`]+)`|(https?:\/\/[^\s)>,]+)/g;
+    /\$\$\$([\s\S]*?)\$\$\$|\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)|\$(?!\s)([^$\n]+?)(?<!\s)\$|\*\*([\s\S]+?)\*\*|(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)|`([^`]+)`|(https?:\/\/[^\s)>,]+)/g;
   let lastIdx = 0;
   let m: RegExpExecArray | null;
   let i = 0;
@@ -80,8 +81,14 @@ export function renderCfInline(text: string, prefix: string): ReactNode[] {
         </strong>
       );
     } else if (m[7] !== undefined) {
-      const codeText = m[7];
-      if (/^[A-Za-z]_(?:\{[^{}\n]{1,12}\}|[A-Za-z0-9]{1,2})$/.test(codeText.trim())) {
+      parts.push(
+        <em key={`${prefix}-em-${i}`} className="italic">
+          {renderCfInline(m[7], `${prefix}-em-${i}`)}
+        </em>
+      );
+    } else if (m[8] !== undefined) {
+      const codeText = m[8];
+      if (/^[a-zA-Z]_(?:\{[^{}\n]{1,12}\}|[0-9ijkmn])$/.test(codeText.trim())) {
         parts.push(renderKatex(codeText.trim(), false, `${prefix}-cm-${i}`));
       } else {
         parts.push(
@@ -93,18 +100,22 @@ export function renderCfInline(text: string, prefix: string): ReactNode[] {
           </code>
         );
       }
-    } else if (m[8] !== undefined) {
+    } else if (m[9] !== undefined) {
+      const rawUrl = m[9];
+      const cleanedUrl = rawUrl.replace(/[.;:'"\]]+$/, "");
+      const trailing = rawUrl.slice(cleanedUrl.length);
       parts.push(
         <a
           key={`${prefix}-a-${i}`}
-          href={m[8]}
+          href={cleanedUrl}
           target="_blank"
           rel="noreferrer"
-          className="break-all text-[var(--accent)] underline"
+          className="break-all text-[var(--accent)] underline underline-offset-2"
         >
-          {m[8]}
+          {cleanedUrl}
         </a>
       );
+      if (trailing) parts.push(trailing);
     }
     lastIdx = m.index + m[0].length;
     i += 1;
@@ -116,23 +127,171 @@ export function renderCfInline(text: string, prefix: string): ReactNode[] {
   return parts;
 }
 
+function CodeFence({ lang, code }: { lang: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1400);
+    } catch {
+      return;
+    }
+  };
+  return (
+    <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] font-sans">
+      <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-1 text-[10px] text-[var(--text-muted)]">
+        <span className="font-mono uppercase">{lang || "code"}</span>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          className="inline-flex items-center gap-1 hover:text-[var(--text)]"
+        >
+          {copied ? <Check className="h-3 w-3 text-[var(--success)]" /> : <Copy className="h-3 w-3" />}
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <pre className="overflow-x-auto p-3 font-mono text-[12px] leading-relaxed text-[var(--text)]">
+        {code}
+      </pre>
+    </div>
+  );
+}
+
+function renderMixedBlock(block: string, blockKey: string): ReactNode[] {
+  const trimmed = block.trim();
+  if (!trimmed) return [];
+  if (/^---+$/.test(trimmed)) {
+    return [<hr key={`${blockKey}-hr`} className="border-[var(--border)]" />];
+  }
+
+  const tripleBlock = /^\$\$\$([\s\S]+?)\$\$\$$/.exec(trimmed);
+  if (tripleBlock && !tripleBlock[1].includes("$$$")) {
+    return [renderKatex(tripleBlock[1], true, `${blockKey}-disp3`)];
+  }
+  const doubleBlock = /^\$\$([^$]+)\$\$$/.exec(trimmed);
+  if (doubleBlock) {
+    return [renderKatex(doubleBlock[1], true, `${blockKey}-disp2`)];
+  }
+
+  const lines = trimmed.split("\n").map((l) => l.trim()).filter(Boolean);
+  const out: ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^#{1,4}\s+/.test(line)) {
+      out.push(
+        <h3
+          key={`${blockKey}-h-${i}`}
+          className="pt-1 text-[1.05em] font-bold text-[var(--text)]"
+        >
+          {renderCfInline(line.replace(/^#{1,4}\s+/, ""), `${blockKey}-h-${i}`)}
+        </h3>
+      );
+      i += 1;
+      continue;
+    }
+
+    if (/^[-*•]\s+/.test(line)) {
+      const items: string[] = [];
+      const start = i;
+      while (i < lines.length && /^[-*•]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^[-*•]\s+/, ""));
+        i += 1;
+      }
+      out.push(
+        <ul key={`${blockKey}-ul-${start}`} className="list-disc space-y-1.5 pl-6">
+          {items.map((item, idx) => (
+            <li key={`${blockKey}-ul-${start}-${idx}`}>
+              {renderCfInline(item, `${blockKey}-ul-${start}-${idx}`)}
+            </li>
+          ))}
+        </ul>
+      );
+      continue;
+    }
+
+    if (/^\d+\.\s+/.test(line)) {
+      const items: string[] = [];
+      const start = i;
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\d+\.\s+/, ""));
+        i += 1;
+      }
+      out.push(
+        <ol key={`${blockKey}-ol-${start}`} className="list-decimal space-y-1.5 pl-6">
+          {items.map((item, idx) => (
+            <li key={`${blockKey}-ol-${start}-${idx}`}>
+              {renderCfInline(item, `${blockKey}-ol-${start}-${idx}`)}
+            </li>
+          ))}
+        </ol>
+      );
+      continue;
+    }
+
+    const para: string[] = [];
+    const start = i;
+    while (
+      i < lines.length &&
+      !/^#{1,4}\s+/.test(lines[i]) &&
+      !/^[-*•]\s+/.test(lines[i]) &&
+      !/^\d+\.\s+/.test(lines[i])
+    ) {
+      para.push(lines[i]);
+      i += 1;
+    }
+    out.push(
+      <p key={`${blockKey}-p-${start}`}>
+        {para.map((pLine, idx) => (
+          <span key={`${blockKey}-p-${start}-${idx}`}>
+            {renderCfInline(pLine, `${blockKey}-p-${start}-${idx}`)}
+            {idx < para.length - 1 ? <br /> : null}
+          </span>
+        ))}
+      </p>
+    );
+  }
+
+  return out;
+}
+
 export function CfRichBlock({ text, blockKey }: { text: string; blockKey: string }) {
   const normalized = text.replace(/\r\n/g, "\n").trim();
   if (!normalized) return null;
 
-  const segments: Array<{ type: "code" | "text"; content: string }> = [];
-  const fenceRe = /```[a-zA-Z0-9_+-]*\n?([\s\S]*?)```/g;
+  const segments: Array<{ type: "code" | "text"; lang?: string; content: string }> = [];
+  const fenceRe = /```([^\n`]*)\n?([\s\S]*?)```/g;
   let last = 0;
   let fm: RegExpExecArray | null;
   while ((fm = fenceRe.exec(normalized)) !== null) {
     if (fm.index > last) {
       segments.push({ type: "text", content: normalized.slice(last, fm.index) });
     }
-    segments.push({ type: "code", content: fm[1].trimEnd() });
+    segments.push({
+      type: "code",
+      lang: fm[1].trim().split(/\s+/)[0] || "",
+      content: fm[2].trimEnd(),
+    });
     last = fm.index + fm[0].length;
   }
-  if (last < normalized.length) {
-    segments.push({ type: "text", content: normalized.slice(last) });
+
+  const tail = normalized.slice(last);
+  if (tail) {
+    const openIdx = tail.indexOf("```");
+    if (openIdx !== -1) {
+      if (openIdx > 0) {
+        segments.push({ type: "text", content: tail.slice(0, openIdx) });
+      }
+      const afterFence = tail.slice(openIdx + 3);
+      const nl = afterFence.indexOf("\n");
+      const lang = nl === -1 ? "" : afterFence.slice(0, nl).trim().split(/\s+/)[0] || "";
+      const code = nl === -1 ? afterFence.trim() : afterFence.slice(nl + 1).trimEnd();
+      segments.push({ type: "code", lang, content: code });
+    } else {
+      segments.push({ type: "text", content: tail });
+    }
   }
 
   return (
@@ -140,12 +299,11 @@ export function CfRichBlock({ text, blockKey }: { text: string; blockKey: string
       {segments.map((seg, sIdx) => {
         if (seg.type === "code") {
           return (
-            <pre
+            <CodeFence
               key={`${blockKey}-code-${sIdx}`}
-              className="overflow-x-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 font-mono text-[12px] leading-relaxed text-[var(--text)]"
-            >
-              {seg.content}
-            </pre>
+              lang={seg.lang ?? ""}
+              code={seg.content}
+            />
           );
         }
 
@@ -154,70 +312,9 @@ export function CfRichBlock({ text, blockKey }: { text: string; blockKey: string
           .map((b) => b.trim())
           .filter(Boolean);
 
-        return blocks.map((block, bIdx) => {
-          if (/^---+$/.test(block)) {
-            return <hr key={`${blockKey}-${sIdx}-${bIdx}`} className="border-[var(--border)]" />;
-          }
-
-          if (block.startsWith("$$") && block.endsWith("$$") && block.length > 4) {
-            return renderKatex(block.slice(2, -2), true, `${blockKey}-${sIdx}-${bIdx}-disp`);
-          }
-
-          const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
-          if (lines.length === 1 && /^#{1,4}\s+/.test(lines[0])) {
-            return (
-              <h3
-                key={`${blockKey}-${sIdx}-${bIdx}`}
-                className="pt-1 text-[1.06em] font-bold text-[var(--text)]"
-              >
-                {renderCfInline(lines[0].replace(/^#{1,4}\s+/, ""), `${blockKey}-${sIdx}-${bIdx}-h`)}
-              </h3>
-            );
-          }
-
-          const isUnordered = lines.length > 0 && lines.every((l) => /^[-*•]\s+/.test(l));
-          if (isUnordered) {
-            return (
-              <ul key={`${blockKey}-${sIdx}-${bIdx}`} className="list-disc space-y-1.5 pl-6">
-                {lines.map((line, lIdx) => (
-                  <li key={`${blockKey}-${sIdx}-${bIdx}-${lIdx}`}>
-                    {renderCfInline(
-                      line.replace(/^[-*•]\s+/, ""),
-                      `${blockKey}-${sIdx}-${bIdx}-${lIdx}`
-                    )}
-                  </li>
-                ))}
-              </ul>
-            );
-          }
-
-          const isOrdered = lines.length > 0 && lines.every((l) => /^\d+\.\s+/.test(l));
-          if (isOrdered) {
-            return (
-              <ol key={`${blockKey}-${sIdx}-${bIdx}`} className="list-decimal space-y-1.5 pl-6">
-                {lines.map((line, lIdx) => (
-                  <li key={`${blockKey}-${sIdx}-${bIdx}-${lIdx}`}>
-                    {renderCfInline(
-                      line.replace(/^\d+\.\s+/, ""),
-                      `${blockKey}-${sIdx}-${bIdx}-${lIdx}`
-                    )}
-                  </li>
-                ))}
-              </ol>
-            );
-          }
-
-          return (
-            <p key={`${blockKey}-${sIdx}-${bIdx}`}>
-              {lines.map((line, lIdx) => (
-                <span key={`${blockKey}-${sIdx}-${bIdx}-${lIdx}`}>
-                  {renderCfInline(line, `${blockKey}-${sIdx}-${bIdx}-${lIdx}`)}
-                  {lIdx < lines.length - 1 ? <br /> : null}
-                </span>
-              ))}
-            </p>
-          );
-        });
+        return blocks.flatMap((block, bIdx) =>
+          renderMixedBlock(block, `${blockKey}-${sIdx}-${bIdx}`)
+        );
       })}
     </div>
   );

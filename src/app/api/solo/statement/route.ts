@@ -1,10 +1,12 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { extractSampleTests } from "@/lib/cpp-runner";
-import { attachGuestCookie, resolveGuestSession } from "@/lib/guest";
-import { checkRateLimit } from "@/lib/rate-limit";
-import { toSoloView, updateSoloStatement } from "@/lib/solo";
-import { triggerSoloEditorialAgent } from "@/lib/solo-editorial";
+import { attachGuestCookie, getClientIp, resolveGuestSession } from "@/lib/guest";
+import { checkDualRateLimit } from "@/lib/rate-limit";
+import { getSoloSession, toSoloView, updateSoloStatement } from "@/lib/solo";
+import { runSoloEditorialAgent } from "@/lib/solo-editorial";
+
+export const maxDuration = 60;
 
 const schema = z.object({
   pastedStatement: z.string().max(14000),
@@ -14,6 +16,11 @@ const schema = z.object({
 
 export async function PATCH(req: NextRequest) {
   const { guestId, isNew } = await resolveGuestSession(req);
+  const existing = await getSoloSession(guestId);
+  if (!existing.problem) {
+    return NextResponse.json({ error: "Load a problem first." }, { status: 400 });
+  }
+
   let body: unknown;
   try {
     body = await req.json();
@@ -26,32 +33,28 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: "Invalid statement payload." }, { status: 400 });
   }
 
-  const extracted = parsed.data.extractSamples
-    ? extractSampleTests(parsed.data.pastedStatement)
-    : undefined;
+  const extracted =
+    parsed.data.extractSamples && parsed.data.pastedStatement.trim()
+      ? extractSampleTests(parsed.data.pastedStatement)
+      : undefined;
 
-  const session = await updateSoloStatement(
-    guestId,
-    parsed.data.pastedStatement,
-    extracted && extracted.length > 0 ? extracted : undefined
-  );
+  const updated = await updateSoloStatement(guestId, parsed.data.pastedStatement, extracted);
+  let notesWarning: string | null = null;
 
-  if (parsed.data.refreshEditorial && session.problem) {
-    const limit = checkRateLimit(`solo_editorial:${guestId}`, 6, 60_000);
+  if (parsed.data.refreshEditorial) {
+    const limit = checkDualRateLimit("solo_editorial", `guest:${guestId}`, getClientIp(req), 6, 60_000);
     if (!limit.ok) {
-      const retryAfter = Math.max(1, Math.ceil((limit.resetAt - Date.now()) / 1000));
-      return NextResponse.json(
-        { error: "Too many note refreshes. Wait a moment.", resetAt: limit.resetAt },
-        { status: 429, headers: { "Retry-After": String(retryAfter) } }
-      );
+      notesWarning = "Statement saved. Editorial refresh is cooling down — retry in a moment.";
+    } else {
+      after(() => runSoloEditorialAgent(guestId, true));
     }
-    triggerSoloEditorialAgent(guestId, true);
   }
 
   const res = NextResponse.json({
-    solo: toSoloView(session),
+    solo: toSoloView(updated),
     extractedCount: extracted?.length ?? 0,
+    notesWarning,
   });
-  if (isNew) attachGuestCookie(res, guestId);
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

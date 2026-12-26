@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Clock, Crown, Moon, Plus, Sun, Users } from "lucide-react";
+import { ArrowRight, Clock, Crown, Moon, Plus, RefreshCw, Sun, Users } from "lucide-react";
 import { FcpLogo } from "@/components/Nav";
 import { useTheme } from "@/components/ThemeContext";
 import type { SpaceSummary } from "./spaceTypes";
@@ -11,12 +11,22 @@ import type { SpaceSummary } from "./spaceTypes";
 const DURATION_PRESETS = [15, 30, 45, 60, 90];
 const NICK_KEY = "fcp-nickname";
 
+function extractSpaceCode(raw: string): string {
+  const trimmed = raw.trim();
+  const pathMatch = trimmed.match(/\/spaces\/([A-Za-z0-9]{4,12})/);
+  if (pathMatch) {
+    return pathMatch[1].toUpperCase();
+  }
+  return trimmed.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 12);
+}
+
 export function SpacesHub() {
   const router = useRouter();
   const { isLight, toggleTheme } = useTheme();
   const [nickname, setNickname] = useState("");
   const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [roomName, setRoomName] = useState("");
   const [durationMinutes, setDurationMinutes] = useState(45);
   const [joinCode, setJoinCode] = useState("");
@@ -42,19 +52,27 @@ export function SpacesHub() {
     }
   };
 
-  useEffect(() => {
-    void (async () => {
-      try {
-        const res = await fetch("/api/spaces", { cache: "no-store" });
-        if (res.ok) {
-          const data = (await res.json()) as { spaces: SpaceSummary[] };
-          setSpaces(data.spaces);
-        }
-      } finally {
-        setLoading(false);
+  const fetchSpaces = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await fetch("/api/spaces", { cache: "no-store" });
+      if (!res.ok) {
+        setLoadError("Could not load active spaces right now.");
+        return;
       }
-    })();
+      const data = (await res.json().catch(() => ({}))) as { spaces?: SpaceSummary[] };
+      setSpaces(Array.isArray(data.spaces) ? data.spaces : []);
+    } catch {
+      setLoadError("Network error while loading spaces.");
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void fetchSpaces();
+  }, [fetchSpaces]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,12 +93,17 @@ export function SpacesHub() {
           durationMinutes,
         }),
       });
-      const data = (await res.json()) as { space?: { code: string }; error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        space?: { code: string };
+        error?: string;
+      };
       if (!res.ok || !data.space) {
         setError(data.error || "Could not create space.");
         return;
       }
       router.push(`/spaces/${data.space.code}`);
+    } catch {
+      setError("Network error while creating space. Please try again.");
     } finally {
       setCreating(false);
     }
@@ -88,9 +111,9 @@ export function SpacesHub() {
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = joinCode.trim().toUpperCase();
+    const cleaned = extractSpaceCode(joinCode);
     if (!cleaned) {
-      setError("Enter a space ID.");
+      setError("Enter a space ID or paste an invite link.");
       return;
     }
     setJoining(true);
@@ -104,12 +127,17 @@ export function SpacesHub() {
           nickname: nickname.trim() || "Coder",
         }),
       });
-      const data = (await res.json()) as { space?: { code: string }; error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        space?: { code: string };
+        error?: string;
+      };
       if (!res.ok || !data.space) {
         setError(data.error || "Could not join space.");
         return;
       }
       router.push(`/spaces/${data.space.code}`);
+    } catch {
+      setError("Network error while joining space. Please try again.");
     } finally {
       setJoining(false);
     }
@@ -119,14 +147,14 @@ export function SpacesHub() {
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--bg)]">
         <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-5">
-          <div className="flex items-center gap-6">
-            <Link href="/" className="flex items-center gap-2.5">
+          <div className="flex items-center gap-5 sm:gap-6">
+            <Link href="/" className="flex items-center gap-2.5" aria-label="F*cp home">
               <FcpLogo className="h-8 w-auto" />
               <span className="hidden text-xs text-[var(--text-muted)] sm:inline">
                 cp with friends
               </span>
             </Link>
-            <nav className="hidden items-center gap-5 text-sm text-[var(--text-muted)] sm:flex">
+            <nav className="flex items-center gap-4 text-sm text-[var(--text-muted)] sm:gap-5">
               <Link href="/solo" className="hover:text-[var(--text)]">
                 Solo
               </Link>
@@ -149,21 +177,25 @@ export function SpacesHub() {
       <main className="mx-auto max-w-5xl px-5 py-12">
         <div className="max-w-2xl">
           <p className="font-mono text-xs uppercase tracking-[0.14em] text-[var(--text-muted)]">
-            Solve with Friends · No login · Max 5 per space
+            Shared rooms · No login · Max 5 coders
           </p>
-          <h1 className="mt-3 text-4xl font-semibold tracking-tight sm:text-5xl">
+          <h1 className="mt-3 font-serif text-4xl font-medium tracking-tight sm:text-5xl">
             Race a problem together.
           </h1>
           <p className="mt-4 text-base leading-relaxed text-[var(--text-muted)]">
-            Create a room and share its ID with up to four friends. The host picks the problem, sets the clock, and starts everyone on the exact same countdown. Send funny reactions while coding—and when time runs out, everyone can view each other&apos;s C++ code.
+            Create a room and share its ID with up to four friends. The host picks the problem, sets the clock, and starts everyone on the same synced countdown. Trade quick reactions during the round—and compare C++ code once time ends.
           </p>
         </div>
 
         <div className="mt-8 max-w-xs">
-          <label className="mb-1.5 block text-xs font-medium text-[var(--text-muted)]">
+          <label
+            htmlFor="spaces-display-name"
+            className="mb-1.5 block text-xs font-medium text-[var(--text-muted)]"
+          >
             Your display name
           </label>
           <input
+            id="spaces-display-name"
             type="text"
             value={nickname}
             onChange={(e) => persistNick(e.target.value)}
@@ -174,7 +206,10 @@ export function SpacesHub() {
         </div>
 
         {error && (
-          <div className="mt-5 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-4 py-3 text-sm text-[var(--danger)]">
+          <div
+            role="alert"
+            className="mt-5 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-4 py-3 text-sm text-[var(--danger)]"
+          >
             {error}
           </div>
         )}
@@ -188,15 +223,19 @@ export function SpacesHub() {
               </span>
             </div>
             <p className="mt-1.5 text-sm text-[var(--text-muted)]">
-              Name your room and pick the default timer. You control when the clock starts.
+              Name your room and set the round length. You decide when the clock starts.
             </p>
 
             <div className="mt-5 space-y-4">
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-[var(--text-muted)]">
+                <label
+                  htmlFor="spaces-room-name"
+                  className="mb-1.5 block text-xs font-medium text-[var(--text-muted)]"
+                >
                   Space name
                 </label>
                 <input
+                  id="spaces-room-name"
                   type="text"
                   required
                   value={roomName}
@@ -212,11 +251,12 @@ export function SpacesHub() {
                   <span className="font-medium">Timer duration</span>
                   <span className="font-mono">{durationMinutes} min</span>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Timer presets">
                   {DURATION_PRESETS.map((mins) => (
                     <button
                       key={mins}
                       type="button"
+                      aria-pressed={durationMinutes === mins}
                       onClick={() => setDurationMinutes(mins)}
                       className={`rounded-lg border px-3 py-1.5 font-mono text-xs transition ${
                         durationMinutes === mins
@@ -241,7 +281,10 @@ export function SpacesHub() {
             </button>
           </form>
 
-          <form onSubmit={handleJoin} className="ed-card flex flex-col justify-between rounded-2xl p-6">
+          <form
+            onSubmit={handleJoin}
+            className="ed-card flex flex-col justify-between rounded-2xl p-6"
+          >
             <div>
               <div className="flex items-center justify-between">
                 <h2 className="text-xl font-semibold tracking-tight">Join space</h2>
@@ -250,37 +293,43 @@ export function SpacesHub() {
                 </span>
               </div>
               <p className="mt-1.5 text-sm text-[var(--text-muted)]">
-                Enter the 6-character ID a friend shared to join their room and synced timer.
+                Enter a 6-character space ID or paste the full invite link a friend shared.
               </p>
 
               <div className="mt-5">
-                <label className="mb-1.5 block text-xs font-medium text-[var(--text-muted)]">
-                  Space ID
+                <label
+                  htmlFor="spaces-join-code"
+                  className="mb-1.5 block text-xs font-medium text-[var(--text-muted)]"
+                >
+                  Space ID or invite link
                 </label>
                 <input
+                  id="spaces-join-code"
                   type="text"
                   required
                   value={joinCode}
-                  onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setJoinCode(next.includes("/spaces/") ? extractSpaceCode(next) : next.toUpperCase());
+                  }}
                   placeholder="K7P4MQ"
-                  maxLength={12}
                   className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 font-mono text-base uppercase tracking-[0.2em] text-[var(--text)] placeholder:text-[var(--text-soft)] outline-none focus:border-[var(--accent)]"
                 />
               </div>
 
               <div className="mt-5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3.5 text-xs leading-relaxed text-[var(--text-muted)]">
-                <p>Rules inside every space:</p>
+                <p className="font-medium text-[var(--text)]">Room rules</p>
                 <ul className="mt-1.5 list-disc space-y-1 pl-4">
-                  <li>Only the creator sets the duration and starts the clock.</li>
-                  <li>Send funny emojis while the timer runs—no give-up shortcut here.</li>
-                  <li>After time runs out, everyone can view each other&apos;s code (read-only).</li>
+                  <li>Only the creator picks the problem, sets duration, and starts the clock.</li>
+                  <li>Hints unlock at 20:00 — no early reveal during a round.</li>
+                  <li>After time runs out, everyone can view each other&apos;s code read-only.</li>
                 </ul>
               </div>
             </div>
 
             <button
               type="submit"
-              disabled={joining || !joinCode.trim()}
+              disabled={joining || !extractSpaceCode(joinCode)}
               className="ed-btn-primary mt-6 inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-medium transition disabled:opacity-50"
             >
               {joining ? "Joining…" : "Join space"}
@@ -293,11 +342,34 @@ export function SpacesHub() {
           <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
             <h2 className="text-sm font-medium">Your spaces</h2>
             <span className="font-mono text-xs text-[var(--text-muted)]">
-              {loading ? "…" : `${spaces.length} total`}
+              {loading ? "Loading…" : `${spaces.length} total`}
             </span>
           </div>
 
-          {!loading && spaces.length === 0 ? (
+          {loadError ? (
+            <div
+              role="alert"
+              className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-5 py-4 text-sm text-[var(--danger)]"
+            >
+              <span>{loadError}</span>
+              <button
+                type="button"
+                onClick={() => void fetchSpaces()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--danger)]/40 px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface)]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Retry
+              </button>
+            </div>
+          ) : loading ? (
+            <div className="mt-4 divide-y divide-[var(--border)] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+              {[0, 1].map((row) => (
+                <div key={row} className="animate-pulse px-5 py-4">
+                  <div className="h-4 w-48 rounded bg-[var(--surface-subtle)]" />
+                  <div className="mt-2 h-3 w-64 rounded bg-[var(--surface-subtle)]" />
+                </div>
+              ))}
+            </div>
+          ) : spaces.length === 0 ? (
             <div className="mt-5 rounded-2xl border border-dashed border-[var(--border-strong)] p-8 text-center text-sm text-[var(--text-muted)]">
               No active spaces yet. Create one above or join with a friend&apos;s ID.
             </div>
@@ -323,7 +395,9 @@ export function SpacesHub() {
                     </div>
                     <p className="mt-1 truncate text-xs text-[var(--text-muted)]">
                       {s.problemKey
-                        ? `${s.problemKey} — ${s.problemName}${s.problemRating ? ` (${s.problemRating})` : ""}`
+                        ? `${s.problemKey} — ${s.problemName}${
+                            s.problemRating ? ` (${s.problemRating})` : ""
+                          }`
                         : "Waiting for problem ID"}
                     </p>
                   </div>

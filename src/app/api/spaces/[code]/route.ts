@@ -14,7 +14,7 @@ export async function GET(
       { error: "Space closed or expired. Create or join a new one." },
       { status: 404, headers: { "Cache-Control": "no-store" } }
     );
-    if (isNew) attachGuestCookie(nf, guestId);
+    if (isNew) attachGuestCookie(nf, guestId, req);
     return nf;
   }
 
@@ -30,12 +30,12 @@ export async function GET(
       },
       { status: 403, headers: { "Cache-Control": "no-store" } }
     );
-    if (isNew) attachGuestCookie(denied, guestId);
+    if (isNew) attachGuestCookie(denied, guestId, req);
     return denied;
   }
 
   const view = toSpaceView(space, actorId);
-  const etag = `W/"${view.updatedAt}:${view.memberCount}:${view.timerRunning ? 1 : 0}:${view.timerEnded ? 1 : 0}:${view.codesRevealed ? 1 : 0}:${view.hintsUnlocked ? 1 : 0}:${view.discussUnlocked ? 1 : 0}:${view.isOwner ? 1 : 0}"`;
+  const etag = `W/"${view.revision}:${view.updatedAt}:${view.memberCount}:${view.timerRunning ? 1 : 0}:${view.timerEnded ? 1 : 0}:${view.codesRevealed ? 1 : 0}:${view.hintsUnlocked ? 1 : 0}:${view.discussUnlocked ? 1 : 0}:${view.isOwner ? 1 : 0}"`;
   if (!isNew && req.headers.get("if-none-match") === etag) {
     return new NextResponse(null, {
       status: 304,
@@ -47,6 +47,6 @@ export async function GET(
     { space: view },
     { headers: { ETag: etag, "Cache-Control": "no-store" } }
   );
-  if (isNew) attachGuestCookie(res, guestId);
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

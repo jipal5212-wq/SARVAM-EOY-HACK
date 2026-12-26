@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { attachGuestCookie, resolveGuestSession } from "@/lib/guest";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { attachGuestCookie, getClientIp, resolveGuestSession } from "@/lib/guest";
+import { checkDualRateLimit } from "@/lib/rate-limit";
 import { buildSpaceDiscussPrompt, sarvamChat } from "@/lib/sarvam";
-import { addSoloMessage, buildSoloStatementText, getSoloSession, toSoloView } from "@/lib/solo";
+import { addSoloExchange, buildSoloStatementText, getSoloSession, toSoloView } from "@/lib/solo";
 
 const schema = z.object({
   content: z.string().trim().min(1).max(3000),
@@ -11,17 +11,20 @@ const schema = z.object({
   currentCode: z.string().max(60000).optional(),
   isVoice: z.boolean().optional(),
   voiceMode: z.boolean().optional(),
+  problemKey: z.string().max(20).optional(),
 });
 
 export async function POST(req: NextRequest) {
   const { guestId, isNew } = await resolveGuestSession(req);
-  const limit = checkRateLimit(`solo_ai:${guestId}`, 20, 60_000);
+  const limit = checkDualRateLimit("solo_ai", `guest:${guestId}`, getClientIp(req), 24, 60_000);
   if (!limit.ok) {
     const retryAfter = Math.max(1, Math.ceil((limit.resetAt - Date.now()) / 1000));
-    return NextResponse.json(
+    const res = NextResponse.json(
       { error: "Too many AI messages. Wait a moment.", resetAt: limit.resetAt },
       { status: 429, headers: { "Retry-After": String(retryAfter) } }
     );
+    if (isNew) attachGuestCookie(res, guestId, req);
+    return res;
   }
 
   const session = await getSoloSession(guestId);
@@ -32,7 +35,7 @@ export async function POST(req: NextRequest) {
   const view = toSoloView(session);
   if (!view.discussUnlocked) {
     return NextResponse.json(
-      { error: "Discuss unlocks after 30 minutes (or toggle preview unlock)." },
+      { error: "Discuss unlocks after 30 minutes (or unlock early)." },
       { status: 403 }
     );
   }
@@ -49,13 +52,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Write a message first." }, { status: 400 });
   }
 
-  const userMessage = await addSoloMessage(guestId, {
-    role: "user",
-    lang: parsed.data.chatLang,
-    source: parsed.data.isVoice ? "voice" : "text",
-    content: parsed.data.content,
-  });
+  if (parsed.data.problemKey && parsed.data.problemKey !== session.problem.key) {
+    return NextResponse.json({ error: "Problem changed. Refresh and try again." }, { status: 409 });
+  }
 
+  const isVoiceMode = Boolean(parsed.data.voiceMode);
+  const expectedProblemKey = session.problem.key;
+  const expectedStartedAt = session.startedAt;
   const history = session.messages.slice(-10).map((m) => ({
     role: m.role,
     content: m.content,
@@ -71,7 +74,7 @@ export async function POST(req: NextRequest) {
       elapsedMinutes: view.elapsedMinutes,
       chatLang: parsed.data.chatLang,
       solved: Boolean(session.gaveUp),
-      voiceMode: Boolean(parsed.data.voiceMode),
+      voiceMode: isVoiceMode,
     },
     session.editorial
   );
@@ -83,20 +86,41 @@ export async function POST(req: NextRequest) {
         ...history,
         { role: "user", content: parsed.data.content },
       ],
-      { model: "sarvam-105b-conversations", temperature: 0.6 }
+      {
+        model: "sarvam-105b-conversations",
+        temperature: isVoiceMode ? 0.55 : 0.6,
+        maxTokens: isVoiceMode ? 160 : 550,
+        timeoutMs: isVoiceMode ? 14000 : 18000,
+      }
     );
 
-    const assistantMessage = await addSoloMessage(guestId, {
-      role: "assistant",
-      lang: parsed.data.chatLang,
-      source: "text",
-      content: reply,
-    });
+    const saved = await addSoloExchange(
+      guestId,
+      {
+        role: "user",
+        lang: parsed.data.chatLang,
+        source: parsed.data.isVoice ? "voice" : "text",
+        content: parsed.data.content,
+      },
+      {
+        role: "assistant",
+        lang: parsed.data.chatLang,
+        source: isVoiceMode ? "voice" : "text",
+        content: reply,
+      },
+      expectedProblemKey,
+      expectedStartedAt
+    );
 
-    const res = NextResponse.json({ userMessage, assistantMessage }, { status: 201 });
-    if (isNew) attachGuestCookie(res, guestId);
+    if (!saved) {
+      return NextResponse.json({ error: "Problem changed while replying." }, { status: 409 });
+    }
+
+    const res = NextResponse.json(saved, { status: 201 });
+    if (isNew) attachGuestCookie(res, guestId, req);
     return res;
-  } catch {
+  } catch (err) {
+    console.error("Solo discuss error:", err instanceof Error ? err.message : err);
     return NextResponse.json({ error: "Could not reach Sarvam AI right now." }, { status: 502 });
   }
 }

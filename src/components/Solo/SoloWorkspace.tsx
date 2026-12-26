@@ -22,10 +22,16 @@ import {
   RotateCcw,
   Sun,
   Trash2,
+  X,
 } from "lucide-react";
-import { formatCppCode } from "@/lib/format-cpp";
+import {
+  FCP_DARK_THEME,
+  FCP_LIGHT_THEME,
+  registerFcpMonacoThemes,
+} from "@/components/Editor/fcpMonacoTheme";
 import { FcpLogo } from "@/components/Nav";
 import { useTheme } from "@/components/ThemeContext";
+import { formatCppCode } from "@/lib/format-cpp";
 import { CodeforcesStatement, type ParsedCfExample } from "./CodeforcesStatement";
 import { SoloAiPanel } from "./SoloAiPanel";
 import {
@@ -47,6 +53,7 @@ const MonacoEditor = dynamic(() => import("@monaco-editor/react"), {
 
 type MobileTab = "problem" | "code" | "dock";
 type DockTab = "tests" | "ai";
+type SaveState = "idle" | "saving" | "saved" | "error";
 
 const QUICK_PROBLEMS = [
   { id: "1750C", label: "1750C · Complementary XOR" },
@@ -56,6 +63,37 @@ const QUICK_PROBLEMS = [
 
 const LAYOUT_KEY = "fcp-solo-layout-v1";
 
+function WorkspaceSkeleton() {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col lg:flex-row" aria-label="Loading workspace">
+      <div className="flex-1 border-b border-[var(--border)] bg-[var(--surface)] p-8 lg:w-1/2 lg:flex-none lg:border-b-0 lg:border-r">
+        <div className="mx-auto max-w-xl animate-pulse space-y-4">
+          <div className="mx-auto h-7 w-56 rounded bg-[var(--surface-subtle)]" />
+          <div className="mx-auto h-4 w-40 rounded bg-[var(--surface-subtle)]" />
+          <div className="mx-auto h-4 w-44 rounded bg-[var(--surface-subtle)]" />
+          <div className="mt-8 space-y-2.5">
+            <div className="h-4 w-full rounded bg-[var(--surface-subtle)]" />
+            <div className="h-4 w-11/12 rounded bg-[var(--surface-subtle)]" />
+            <div className="h-4 w-4/5 rounded bg-[var(--surface-subtle)]" />
+          </div>
+          <div className="mt-8 h-28 rounded-lg bg-[var(--surface-subtle)]" />
+        </div>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col bg-[var(--bg)]">
+        <div className="h-10 border-b border-[var(--border)] bg-[var(--surface-subtle)]" />
+        <div className="flex-1 bg-[var(--surface)] p-6">
+          <div className="animate-pulse space-y-2.5 font-mono">
+            <div className="h-3.5 w-60 rounded bg-[var(--surface-subtle)]" />
+            <div className="h-3.5 w-44 rounded bg-[var(--surface-subtle)]" />
+            <div className="h-3.5 w-32 rounded bg-[var(--surface-subtle)]" />
+            <div className="h-3.5 w-52 rounded bg-[var(--surface-subtle)]" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function SoloWorkspace() {
   const { isLight, toggleTheme } = useTheme();
   const [solo, setSolo] = useState<SoloView | null>(null);
@@ -64,12 +102,13 @@ export function SoloWorkspace() {
   const [loadingProblem, setLoadingProblem] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cppCode, setCppCode] = useState(CPP_TEMPLATE);
-  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
+  const [saveState, setSaveState] = useState<SaveState>("idle");
   const [copiedCode, setCopiedCode] = useState(false);
   const [statementDraft, setStatementDraft] = useState("");
   const [editingStatement, setEditingStatement] = useState(false);
   const [savingStatement, setSavingStatement] = useState(false);
   const [statementNotice, setStatementNotice] = useState<string | null>(null);
+  const [notesWarning, setNotesWarning] = useState<string | null>(null);
   const [testCases, setTestCases] = useState<SoloTestCase[]>([]);
   const [running, setRunning] = useState(false);
   const [runResult, setRunResult] = useState<SoloRunResponse | null>(null);
@@ -81,6 +120,9 @@ export function SoloWorkspace() {
   const [fontSize, setFontSize] = useState(15);
   const [dragging, setDragging] = useState<"vertical" | "horizontal" | null>(null);
   const [confirmGiveUp, setConfirmGiveUp] = useState(false);
+  const [confirmTimerReset, setConfirmTimerReset] = useState(false);
+  const [confirmCodeReset, setConfirmCodeReset] = useState(false);
+  const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [nowTick, setNowTick] = useState(Date.now());
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rightPaneRef = useRef<HTMLDivElement | null>(null);
@@ -92,14 +134,22 @@ export function SoloWorkspace() {
   const stmtDirtyRef = useRef(false);
   const testsDirtyRef = useRef(false);
   const lastKeyRef = useRef<string | null>(null);
+  const savedStmtRef = useRef("");
   const codeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const testsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const timerConfirmRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const codeConfirmRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     try {
       const raw = window.localStorage.getItem(LAYOUT_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as { splitPct?: number; editorPct?: number; fontSize?: number };
+        const parsed = JSON.parse(raw) as {
+          splitPct?: number;
+          editorPct?: number;
+          fontSize?: number;
+        };
         if (typeof parsed.splitPct === "number") {
           setSplitPct(Math.min(75, Math.max(25, parsed.splitPct)));
         }
@@ -125,23 +175,29 @@ export function SoloWorkspace() {
 
   useEffect(() => {
     if (!dragging) return;
-    const onMove = (e: MouseEvent) => {
+    const onMove = (e: PointerEvent) => {
       if (dragging === "vertical" && containerRef.current) {
         const rect = containerRef.current.getBoundingClientRect();
-        const pct = ((e.clientX - rect.left) / rect.width) * 100;
-        setSplitPct(Math.min(75, Math.max(25, Math.round(pct * 10) / 10)));
+        if (rect.width > 0) {
+          const pct = ((e.clientX - rect.left) / rect.width) * 100;
+          setSplitPct(Math.min(75, Math.max(25, Math.round(pct * 10) / 10)));
+        }
       } else if (dragging === "horizontal" && rightPaneRef.current) {
         const rect = rightPaneRef.current.getBoundingClientRect();
-        const pct = ((e.clientY - rect.top) / rect.height) * 100;
-        setEditorPct(Math.min(82, Math.max(28, Math.round(pct * 10) / 10)));
+        if (rect.height > 0) {
+          const pct = ((e.clientY - rect.top) / rect.height) * 100;
+          setEditorPct(Math.min(82, Math.max(28, Math.round(pct * 10) / 10)));
+        }
       }
     };
     const onUp = () => setDragging(null);
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
     return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
     };
   }, [dragging]);
 
@@ -149,26 +205,100 @@ export function SoloWorkspace() {
     return () => {
       if (codeTimerRef.current) clearTimeout(codeTimerRef.current);
       if (testsTimerRef.current) clearTimeout(testsTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (timerConfirmRef.current) clearTimeout(timerConfirmRef.current);
+      if (codeConfirmRef.current) clearTimeout(codeConfirmRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        const target = e.target as HTMLElement | null;
+        if (target?.tagName === "TEXTAREA" && target.dataset.fcpTestInput === "true") {
+          e.preventDefault();
+          runTestsRef.current();
+        }
+      } else if (e.key === "Escape") {
+        if (editingStatement) {
+          stmtDirtyRef.current = false;
+          setStatementDraft(savedStmtRef.current);
+          setEditingStatement(false);
+        }
+        setConfirmGiveUp(false);
+        setConfirmTimerReset(false);
+        setConfirmCodeReset(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editingStatement]);
+
+  useEffect(() => {
+    const flushKeepalive = () => {
+      if (!codeDirtyRef.current) return;
+      codeDirtyRef.current = false;
+      try {
+        void fetch("/api/solo/code", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          keepalive: true,
+          body: JSON.stringify({
+            code: latestCodeRef.current,
+            problemKey: lastKeyRef.current ?? undefined,
+          }),
+        });
+      } catch {
+        return;
+      }
+    };
+    window.addEventListener("pagehide", flushKeepalive);
+    window.addEventListener("beforeunload", flushKeepalive);
+    return () => {
+      window.removeEventListener("pagehide", flushKeepalive);
+      window.removeEventListener("beforeunload", flushKeepalive);
     };
   }, []);
 
   const applySolo = useCallback((next: SoloView) => {
     const nextKey = next.problem?.key ?? null;
-    if (lastKeyRef.current !== null && lastKeyRef.current !== nextKey) {
+    const problemChanged = lastKeyRef.current !== null && lastKeyRef.current !== nextKey;
+    if (problemChanged) {
+      if (testsTimerRef.current) {
+        clearTimeout(testsTimerRef.current);
+        testsTimerRef.current = null;
+      }
+      if (codeTimerRef.current) {
+        clearTimeout(codeTimerRef.current);
+        codeTimerRef.current = null;
+      }
       setRunResult(null);
       setRunError(null);
       stmtDirtyRef.current = false;
       testsDirtyRef.current = false;
+      codeDirtyRef.current = false;
+      setSaveState("idle");
       setStatementNotice(null);
-    }
-    lastKeyRef.current = nextKey;
-    setSolo(next);
-    if (!codeInitRef.current) {
+      setNotesWarning(null);
+      setConfirmGiveUp(false);
+      setConfirmTimerReset(false);
+      setConfirmCodeReset(false);
+      setEditingStatement(false);
+      const resetCode = next.code || CPP_TEMPLATE;
+      setCppCode(resetCode);
+      latestCodeRef.current = resetCode;
+    } else if (!codeInitRef.current) {
       const initialCode = next.code || CPP_TEMPLATE;
       setCppCode(initialCode);
       latestCodeRef.current = initialCode;
       codeInitRef.current = true;
     }
+    lastKeyRef.current = nextKey;
+    savedStmtRef.current = next.problem?.pastedStatement ?? "";
+    if (typeof next.serverNowMs === "number" && Number.isFinite(next.serverNowMs)) {
+      setClockOffsetMs(next.serverNowMs - Date.now());
+    }
+    setSolo(next);
     if (!stmtDirtyRef.current) {
       setStatementDraft(next.problem?.pastedStatement ?? "");
     }
@@ -181,8 +311,12 @@ export function SoloWorkspace() {
     try {
       const res = await fetch("/api/solo", { cache: "no-store" });
       if (!res.ok) return;
-      const data = (await res.json()) as { solo: SoloView };
-      applySolo(data.solo);
+      const data = (await res.json().catch(() => ({}))) as { solo?: SoloView };
+      if (data.solo) {
+        applySolo(data.solo);
+      }
+    } catch {
+      return;
     } finally {
       setLoading(false);
     }
@@ -196,7 +330,7 @@ export function SoloWorkspace() {
     if (!solo?.problem || solo.editorialStatus !== "preparing") return;
     const poll = setInterval(() => {
       void fetchSolo();
-    }, 2000);
+    }, 2200);
     return () => clearInterval(poll);
   }, [fetchSolo, solo?.editorialStatus, solo?.problem]);
 
@@ -213,16 +347,24 @@ export function SoloWorkspace() {
     setRunResult(null);
     setRunError(null);
     setStatementNotice(null);
+    setNotesWarning(null);
     try {
       const res = await fetch("/api/solo/problem", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ problemInput: clean }),
       });
-      const data = (await res.json()) as { solo?: SoloView; error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        solo?: SoloView;
+        error?: string;
+      };
       if (!res.ok || !data.solo) {
         setError(data.error || "Could not load problem.");
         return;
+      }
+      if (testsTimerRef.current) {
+        clearTimeout(testsTimerRef.current);
+        testsTimerRef.current = null;
       }
       stmtDirtyRef.current = false;
       testsDirtyRef.current = false;
@@ -230,6 +372,8 @@ export function SoloWorkspace() {
       setProblemInput("");
       setEditingStatement(false);
       setMobileTab("problem");
+    } catch {
+      setError("Network error while loading problem. Please try again.");
     } finally {
       setLoadingProblem(false);
     }
@@ -240,27 +384,51 @@ export function SoloWorkspace() {
     void loadProblemById(problemInput);
   };
 
-  const handleReset = async () => {
-    const res = await fetch("/api/solo/reset", { method: "POST" });
-    if (res.ok) {
-      const data = (await res.json()) as { solo: SoloView };
+  const handleTimerReset = async () => {
+    if (!confirmTimerReset) {
+      setConfirmTimerReset(true);
+      if (timerConfirmRef.current) clearTimeout(timerConfirmRef.current);
+      timerConfirmRef.current = setTimeout(() => setConfirmTimerReset(false), 4000);
+      return;
+    }
+    setConfirmTimerReset(false);
+    setError(null);
+    try {
+      const res = await fetch("/api/solo/reset", { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as {
+        solo?: SoloView;
+        error?: string;
+      };
+      if (!res.ok || !data.solo) {
+        setError(data.error || "Could not reset timer.");
+        return;
+      }
       setConfirmGiveUp(false);
       applySolo(data.solo);
+    } catch {
+      setError("Network error while resetting timer.");
     }
   };
 
   const handleGiveUp = async () => {
     setError(null);
-    const res = await fetch("/api/solo/giveup", { method: "POST" });
-    const data = (await res.json()) as { solo?: SoloView; error?: string };
-    if (!res.ok || !data.solo) {
-      setError(data.error || "Could not unlock solution.");
-      return;
+    try {
+      const res = await fetch("/api/solo/giveup", { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as {
+        solo?: SoloView;
+        error?: string;
+      };
+      if (!res.ok || !data.solo) {
+        setError(data.error || "Could not unlock solution.");
+        return;
+      }
+      setConfirmGiveUp(false);
+      applySolo(data.solo);
+      setDockTab("ai");
+      setMobileTab("dock");
+    } catch {
+      setError("Network error while unlocking solution.");
     }
-    setConfirmGiveUp(false);
-    applySolo(data.solo);
-    setDockTab("ai");
-    setMobileTab("dock");
   };
 
   const flushCodeSave = useCallback(async () => {
@@ -275,12 +443,20 @@ export function SoloWorkspace() {
       const res = await fetch("/api/solo/code", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: latestCodeRef.current }),
+        body: JSON.stringify({
+          code: latestCodeRef.current,
+          problemKey: lastKeyRef.current ?? undefined,
+        }),
       });
-      setSaveState(res.ok ? "saved" : "idle");
+      if (!res.ok) {
+        codeDirtyRef.current = true;
+        setSaveState("error");
+        return;
+      }
+      setSaveState("saved");
     } catch {
       codeDirtyRef.current = true;
-      setSaveState("idle");
+      setSaveState("error");
     }
   }, []);
 
@@ -295,57 +471,113 @@ export function SoloWorkspace() {
     }, 1200);
   };
 
+  const handleCodeReset = () => {
+    if (!confirmCodeReset) {
+      setConfirmCodeReset(true);
+      if (codeConfirmRef.current) clearTimeout(codeConfirmRef.current);
+      codeConfirmRef.current = setTimeout(() => setConfirmCodeReset(false), 4000);
+      return;
+    }
+    setConfirmCodeReset(false);
+    handleCodeChange(CPP_TEMPLATE);
+  };
+
+  const clearResultForCase = (caseId: string) => {
+    setRunResult((prev) => {
+      if (!prev) return null;
+      const nextResults = prev.results.filter((r) => r.id !== caseId);
+      if (nextResults.length === prev.results.length) return prev;
+      return {
+        ...prev,
+        results: nextResults,
+        allPassed: false,
+      };
+    });
+  };
+
   const persistTests = (next: SoloTestCase[]) => {
     setTestCases(next);
     testsDirtyRef.current = true;
+    const expectedKey = lastKeyRef.current ?? undefined;
     if (testsTimerRef.current) clearTimeout(testsTimerRef.current);
     testsTimerRef.current = setTimeout(async () => {
       try {
         const res = await fetch("/api/solo/testcases", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ testCases: next }),
+          body: JSON.stringify({ testCases: next, problemKey: expectedKey }),
         });
-        if (res.ok) testsDirtyRef.current = false;
+        if (res.ok) {
+          testsDirtyRef.current = false;
+        } else if (res.status === 409) {
+          testsDirtyRef.current = false;
+        } else {
+          setRunError("Could not save test cases.");
+        }
       } catch {
         setRunError("Could not save test cases.");
       }
     }, 500);
   };
 
-  const handleSaveStatement = async (opts: { extractSamples: boolean; refreshEditorial: boolean }) => {
+  const handleSaveStatement = async (opts: {
+    extractSamples: boolean;
+    refreshEditorial: boolean;
+    useSavedStatement?: boolean;
+  }) => {
     setSavingStatement(true);
+    setError(null);
     setStatementNotice(null);
+    setNotesWarning(null);
+    const payloadStatement = opts.useSavedStatement
+      ? savedStmtRef.current
+      : stmtDirtyRef.current
+        ? statementDraft
+        : savedStmtRef.current;
     try {
       const res = await fetch("/api/solo/statement", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          pastedStatement: stmtDirtyRef.current
-            ? statementDraft
-            : (solo?.problem?.pastedStatement ?? statementDraft),
+          pastedStatement: payloadStatement,
           extractSamples: opts.extractSamples,
           refreshEditorial: opts.refreshEditorial,
         }),
       });
-      const data = (await res.json()) as {
+      const data = (await res.json().catch(() => ({}))) as {
         solo?: SoloView;
         extractedCount?: number;
+        notesWarning?: string | null;
         error?: string;
       };
       if (!res.ok || !data.solo) {
         setError(data.error || "Could not save statement.");
         return;
       }
+      if (testsTimerRef.current && data.extractedCount && data.extractedCount > 0) {
+        clearTimeout(testsTimerRef.current);
+        testsTimerRef.current = null;
+      }
       stmtDirtyRef.current = false;
+      if (data.notesWarning) {
+        setNotesWarning(data.notesWarning);
+      }
       if (data.extractedCount && data.extractedCount > 0) {
         testsDirtyRef.current = false;
         setStatementNotice(`Extracted ${data.extractedCount} sample case(s) into the test runner.`);
       } else if (opts.extractSamples) {
-        setStatementNotice("Statement saved.");
+        setStatementNotice(
+          payloadStatement.trim()
+            ? "Statement saved."
+            : "Cleared pasted text. Showing cached statement if available."
+        );
+      } else if (opts.refreshEditorial && !data.notesWarning) {
+        setStatementNotice("Refreshing tutor notes in the background.");
       }
       applySolo(data.solo);
       setEditingStatement(false);
+    } catch {
+      setError("Network error while saving statement.");
     } finally {
       setSavingStatement(false);
     }
@@ -355,6 +587,7 @@ export function SoloWorkspace() {
     const casesToRun = overrideCases ?? testCases;
     if (running || casesToRun.length === 0) return;
     setDockTab("tests");
+    setMobileTab("dock");
     setRunning(true);
     setRunError(null);
     try {
@@ -362,14 +595,22 @@ export function SoloWorkspace() {
       const res = await fetch("/api/solo/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: cppCode, testCases: casesToRun }),
+        body: JSON.stringify({
+          code: latestCodeRef.current,
+          problemKey: lastKeyRef.current ?? undefined,
+          testCases: casesToRun,
+        }),
       });
-      const data = (await res.json()) as SoloRunResponse & { error?: string };
-      if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as Partial<SoloRunResponse> & {
+        error?: string;
+      };
+      if (!res.ok || !Array.isArray(data.results)) {
         setRunError(data.error || "Run failed.");
         return;
       }
-      setRunResult(data);
+      setRunResult(data as SoloRunResponse);
+    } catch {
+      setRunError("Network error while running tests. Please try again.");
     } finally {
       setRunning(false);
     }
@@ -381,19 +622,27 @@ export function SoloWorkspace() {
 
   const handleRunExample = (example: ParsedCfExample) => {
     const exists = testCases.find(
-      (tc) => tc.input.trim() === example.input.trim() && tc.expected.trim() === example.output.trim()
+      (tc) =>
+        tc.input.trim() === example.input.trim() && tc.expected.trim() === example.output.trim()
     );
-    const nextCases = exists
-      ? testCases
-      : [
-          {
-            id: `ex-${Date.now()}`,
-            input: example.input,
-            expected: example.output,
-          },
-          ...testCases.filter((tc) => tc.input.trim() || tc.expected.trim()),
-        ].slice(0, 10);
-    persistTests(nextCases);
+    const nonEmpty = testCases.filter((tc) => tc.input.trim() || tc.expected.trim());
+    let nextCases: SoloTestCase[];
+    if (exists) {
+      nextCases = testCases;
+    } else {
+      if (nonEmpty.length >= 10) {
+        setStatementNotice("Test runner holds up to 10 cases — replaced the oldest case.");
+      }
+      nextCases = [
+        {
+          id: `ex-${Date.now()}`,
+          input: example.input,
+          expected: example.output,
+        },
+        ...nonEmpty,
+      ].slice(0, 10);
+      persistTests(nextCases);
+    }
     setDockTab("tests");
     setMobileTab("dock");
     void handleRunTests(nextCases);
@@ -403,7 +652,8 @@ export function SoloWorkspace() {
     try {
       await navigator.clipboard.writeText(cppCode);
       setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 1800);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedCode(false), 1800);
     } catch {
       setError("Could not copy code.");
     }
@@ -416,11 +666,12 @@ export function SoloWorkspace() {
 
   formatCodeRef.current = handleBeautifyCode;
 
+  const syncedNowMs = nowTick + clockOffsetMs;
   const liveElapsed = (() => {
     if (!solo?.startedAt) return 0;
     const ms = Date.parse(solo.startedAt);
     if (!Number.isFinite(ms)) return solo.elapsedSeconds;
-    return Math.max(0, Math.floor((nowTick - ms) / 1000));
+    return Math.max(0, Math.floor((syncedNowMs - ms) / 1000));
   })();
 
   const liveSolo: SoloView | null = solo
@@ -447,18 +698,39 @@ export function SoloWorkspace() {
       }
     : null;
 
+  const runBadge = runResult
+    ? runResult.compileError
+      ? "CE"
+      : runResult.gradedCount > 0
+        ? `${runResult.passedCount}/${runResult.gradedCount}`
+        : "Ran"
+    : null;
+
+  const retryNotes = () =>
+    handleSaveStatement({
+      extractSamples: false,
+      refreshEditorial: true,
+      useSavedStatement: true,
+    });
+
   return (
-    <div className={`flex h-screen flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)] ${dragging ? "select-none" : ""}`}>
+    <div
+      className={`flex h-screen flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)] ${
+        dragging ? "select-none" : ""
+      }`}
+    >
       {dragging && (
         <div
-          className={`fixed inset-0 z-50 ${dragging === "vertical" ? "cursor-col-resize" : "cursor-row-resize"}`}
+          className={`fixed inset-0 z-50 ${
+            dragging === "vertical" ? "cursor-col-resize" : "cursor-row-resize"
+          }`}
         />
       )}
 
       <header className="shrink-0 border-b border-[var(--border)] bg-[var(--bg)]">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
           <div className="flex items-center gap-3">
-            <Link href="/" className="flex items-center gap-2">
+            <Link href="/" className="flex items-center gap-2" aria-label="F*cp home">
               <FcpLogo className="h-7 w-auto" />
             </Link>
             <span className="rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
@@ -466,50 +738,67 @@ export function SoloWorkspace() {
             </span>
             <Link
               href="/spaces"
-              className="hidden text-xs text-[var(--text-muted)] transition hover:text-[var(--text)] sm:inline"
+              className="text-xs text-[var(--text-muted)] transition hover:text-[var(--text)]"
             >
-              Friends
+              Spaces
             </Link>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {liveSolo?.problem && (
-              <div className="hidden items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5 text-[11px] lg:inline-flex">
+              <div
+                className="hidden items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5 text-[11px] lg:inline-flex"
+                role="group"
+                aria-label="Pane width presets"
+              >
                 <button
                   type="button"
                   onClick={() => setSplitPct(65)}
+                  aria-pressed={splitPct >= 60}
                   className={`rounded px-2 py-1 transition ${
-                    splitPct >= 60 ? "bg-[var(--surface-subtle)] font-medium text-[var(--text)]" : "text-[var(--text-muted)]"
+                    splitPct >= 60
+                      ? "bg-[var(--surface-subtle)] font-medium text-[var(--text)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text)]"
                   }`}
                   title="Wide problem view (65/35)"
                 >
-                  Wide Q
+                  Problem
                 </button>
                 <button
                   type="button"
                   onClick={() => setSplitPct(50)}
+                  aria-pressed={splitPct > 40 && splitPct < 60}
                   className={`inline-flex items-center gap-1 rounded px-2 py-1 transition ${
-                    splitPct > 40 && splitPct < 60 ? "bg-[var(--surface-subtle)] font-medium text-[var(--text)]" : "text-[var(--text-muted)]"
+                    splitPct > 40 && splitPct < 60
+                      ? "bg-[var(--surface-subtle)] font-medium text-[var(--text)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text)]"
                   }`}
                   title="Equal split (50/50)"
                 >
-                  <Columns2 className="h-3 w-3" /> 50/50
+                  <Columns2 className="h-3 w-3" /> Split
                 </button>
                 <button
                   type="button"
                   onClick={() => setSplitPct(35)}
+                  aria-pressed={splitPct <= 40}
                   className={`rounded px-2 py-1 transition ${
-                    splitPct <= 40 ? "bg-[var(--surface-subtle)] font-medium text-[var(--text)]" : "text-[var(--text-muted)]"
+                    splitPct <= 40
+                      ? "bg-[var(--surface-subtle)] font-medium text-[var(--text)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text)]"
                   }`}
                   title="Wide code view (35/65)"
                 >
-                  Wide Code
+                  Code
                 </button>
               </div>
             )}
 
             <form onSubmit={handleLoadSubmit} className="flex items-center gap-1.5">
+              <label htmlFor="solo-header-problem" className="sr-only">
+                Codeforces problem ID or URL
+              </label>
               <input
+                id="solo-header-problem"
                 type="text"
                 value={problemInput}
                 onChange={(e) => setProblemInput(e.target.value)}
@@ -529,15 +818,15 @@ export function SoloWorkspace() {
               <div className="flex items-center gap-2">
                 {liveSolo.gaveUp ? (
                   <span className="rounded-lg border border-[var(--warn)]/50 bg-[var(--warn-soft)] px-2.5 py-1.5 font-mono text-[11px] font-medium text-[var(--warn)]">
-                    Gave up
+                    Solution open
                   </span>
                 ) : confirmGiveUp ? (
-                  <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-2 py-1 text-[11px]">
+                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-2 py-1 text-[11px]">
                     <span className="font-medium text-[var(--danger)]">Reveal solution?</span>
                     <button
                       type="button"
                       onClick={() => void handleGiveUp()}
-                      className="rounded bg-[var(--danger)] px-2 py-0.5 font-medium text-white"
+                      className="ed-btn-danger rounded px-2 py-0.5 font-medium"
                     >
                       Yes
                     </button>
@@ -559,15 +848,21 @@ export function SoloWorkspace() {
                     Give up
                   </button>
                 )}
-                <div className="inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-xs tabular-nums">
-                  <span>{formatClock(liveElapsed)}</span>
+
+                <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-xs tabular-nums">
+                  <span aria-label="Elapsed time">{formatClock(liveElapsed)}</span>
                   <button
                     type="button"
-                    onClick={() => void handleReset()}
-                    title="Reset timer & hints"
-                    className="text-[var(--text-muted)] hover:text-[var(--text)]"
+                    onClick={() => void handleTimerReset()}
+                    title={confirmTimerReset ? "Click again to reset timer and hints" : "Reset timer & hints"}
+                    aria-label={confirmTimerReset ? "Confirm reset timer and hints" : "Reset timer and hints"}
+                    className={`rounded px-1 text-[11px] transition ${
+                      confirmTimerReset
+                        ? "ed-btn-danger font-sans font-medium"
+                        : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                    }`}
                   >
-                    <RotateCcw className="h-3 w-3" />
+                    {confirmTimerReset ? "Reset?" : <RotateCcw className="h-3 w-3" />}
                   </button>
                 </div>
               </div>
@@ -585,25 +880,80 @@ export function SoloWorkspace() {
         </div>
 
         {error && (
-          <div className="border-t border-[var(--danger)]/30 bg-[var(--danger-soft)] px-4 py-1.5 text-xs text-[var(--danger)]">
-            {error}
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 border-t border-[var(--danger)]/30 bg-[var(--danger-soft)] px-4 py-1.5 text-xs text-[var(--danger)]"
+          >
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              aria-label="Dismiss error"
+              className="shrink-0 opacity-80 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {(statementNotice || notesWarning) && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`flex items-center justify-between gap-2 border-t px-4 py-1.5 text-xs ${
+              notesWarning
+                ? "border-[var(--warn)]/30 bg-[var(--warn-soft)] text-[var(--warn)]"
+                : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-muted)]"
+            }`}
+          >
+            <span>{notesWarning || statementNotice}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setStatementNotice(null);
+                setNotesWarning(null);
+              }}
+              aria-label="Dismiss notice"
+              className="shrink-0 opacity-80 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         )}
 
         {liveSolo?.problem && (
-          <div className="flex border-t border-[var(--border)] px-2 lg:hidden">
+          <div
+            role="tablist"
+            aria-label="Workspace view"
+            className="flex border-t border-[var(--border)] px-2 lg:hidden"
+          >
             {(["problem", "code", "dock"] as MobileTab[]).map((t) => (
               <button
                 key={t}
                 type="button"
+                role="tab"
+                aria-selected={mobileTab === t}
                 onClick={() => setMobileTab(t)}
-                className={`flex-1 py-2 text-xs font-medium ${
+                className={`flex flex-1 items-center justify-center gap-1.5 py-2 text-xs font-medium ${
                   mobileTab === t
                     ? "border-b-2 border-[var(--accent)] text-[var(--accent)]"
                     : "text-[var(--text-muted)]"
                 }`}
               >
-                {t === "problem" ? "Problem" : t === "code" ? "Code" : "Tests & AI"}
+                <span>{t === "problem" ? "Problem" : t === "code" ? "Code" : "Tests & AI"}</span>
+                {t === "dock" && runBadge && (
+                  <span
+                    className={`rounded px-1 font-mono text-[10px] ${
+                      runResult?.allPassed
+                        ? "bg-[var(--success-soft)] text-[var(--success)]"
+                        : runResult?.compileError
+                          ? "bg-[var(--danger-soft)] text-[var(--danger)]"
+                          : "bg-[var(--warn-soft)] text-[var(--warn)]"
+                    }`}
+                  >
+                    {runBadge}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -611,25 +961,26 @@ export function SoloWorkspace() {
       </header>
 
       {loading ? (
-        <div className="flex flex-1 items-center justify-center p-8 text-sm text-[var(--text-muted)]">
-          <Loader2 className="mr-2 h-4 w-4 animate-spin text-[var(--accent)]" />
-          Preparing your workspace…
-        </div>
+        <WorkspaceSkeleton />
       ) : !liveSolo?.problem ? (
         <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center overflow-y-auto px-5 py-12">
           <div className="ed-card rounded-2xl p-8">
             <p className="font-mono text-xs uppercase tracking-[0.14em] text-[var(--text-muted)]">
-              Solve Solo · No login
+              Solo practice · No login
             </p>
-            <h1 className="mt-3 text-3xl font-semibold tracking-tight sm:text-4xl">
+            <h1 className="mt-3 font-serif text-3xl font-medium tracking-tight sm:text-4xl">
               Enter a Codeforces problem number.
             </h1>
             <p className="mt-3 text-sm leading-relaxed text-[var(--text-muted)]">
-              Read the problem in Codeforces-style layout on the left half, write and run C++20 on the right half, drag the divider to resize either side, and use Sarvam hints and voice discussion when you want help.
+              Read the statement on the left, write and test C++20 on the right, and resize either pane freely. Hints unlock at 20 minutes and Sarvam voice discussion opens at 30 minutes—or give up anytime.
             </p>
 
             <form onSubmit={handleLoadSubmit} className="mt-6 flex flex-col gap-2.5 sm:flex-row">
+              <label htmlFor="solo-main-problem" className="sr-only">
+                Codeforces problem ID or URL
+              </label>
               <input
+                id="solo-main-problem"
                 type="text"
                 value={problemInput}
                 onChange={(e) => setProblemInput(e.target.value)}
@@ -655,7 +1006,7 @@ export function SoloWorkspace() {
                   type="button"
                   disabled={loadingProblem}
                   onClick={() => void loadProblemById(p.id)}
-                  className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1 font-mono text-xs text-[var(--text)] transition hover:border-[var(--accent)]"
+                  className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1 font-mono text-xs text-[var(--text)] transition hover:border-[var(--accent)] disabled:opacity-50"
                 >
                   {p.label}
                 </button>
@@ -679,19 +1030,27 @@ export function SoloWorkspace() {
                       Paste Codeforces statement for {liveSolo.problem.key}
                     </h2>
                     <p className="text-xs text-[var(--text-muted)]">
-                      Open the problem on Codeforces, press Ctrl+A / Ctrl+C (or copy from title through Note), and paste below.
+                      Copy the problem from Codeforces and paste below. Leave blank and save to use the cached statement.
                     </p>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setEditingStatement(false)}
+                    onClick={() => {
+                      stmtDirtyRef.current = false;
+                      setStatementDraft(savedStmtRef.current);
+                      setEditingStatement(false);
+                    }}
                     className="rounded-md border border-[var(--border)] px-2.5 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text)]"
                   >
                     Cancel
                   </button>
                 </div>
 
+                <label htmlFor="solo-stmt-editor" className="sr-only">
+                  Problem statement text
+                </label>
                 <textarea
+                  id="solo-stmt-editor"
                   value={statementDraft}
                   onChange={(e) => {
                     stmtDirtyRef.current = true;
@@ -704,7 +1063,7 @@ export function SoloWorkspace() {
 
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs text-[var(--text-muted)]">
-                    {statementNotice || "Samples are automatically parsed into the test runner."}
+                    Samples are parsed into the test runner automatically.
                   </span>
                   <div className="flex items-center gap-2">
                     <a
@@ -717,13 +1076,20 @@ export function SoloWorkspace() {
                     </a>
                     <button
                       type="button"
-                      disabled={savingStatement || !statementDraft.trim()}
+                      disabled={
+                        savingStatement ||
+                        (!statementDraft.trim() && !liveSolo.problem.structuredStatement)
+                      }
                       onClick={() =>
                         void handleSaveStatement({ extractSamples: true, refreshEditorial: true })
                       }
                       className="ed-btn-accent rounded-lg px-4 py-1.5 text-xs font-medium disabled:opacity-50"
                     >
-                      {savingStatement ? "Formatting…" : "Format & extract samples"}
+                      {savingStatement
+                        ? "Saving…"
+                        : statementDraft.trim()
+                          ? "Format & extract samples"
+                          : "Use cached statement"}
                     </button>
                   </div>
                 </div>
@@ -745,11 +1111,13 @@ export function SoloWorkspace() {
                 )}
                 editorialSource={liveSolo.editorialSource}
                 fontSize={fontSize}
+                running={running}
                 onFontSizeChange={setFontSize}
-                onEditClick={() => setEditingStatement(true)}
-                onRetryNotes={() =>
-                  void handleSaveStatement({ extractSamples: false, refreshEditorial: true })
-                }
+                onEditClick={() => {
+                  setStatementDraft(savedStmtRef.current);
+                  setEditingStatement(true);
+                }}
+                onRetryNotes={() => void retryNotes()}
                 onRunExample={handleRunExample}
               />
             )}
@@ -757,12 +1125,31 @@ export function SoloWorkspace() {
 
           <div
             role="separator"
+            tabIndex={0}
             aria-orientation="vertical"
             aria-label="Resize problem and code panes"
+            aria-valuemin={25}
+            aria-valuemax={75}
+            aria-valuenow={Math.round(splitPct)}
             title="Drag to resize · double-click for 50/50"
-            onMouseDown={() => setDragging("vertical")}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setDragging("vertical");
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                setSplitPct((p) => Math.max(25, p - 2));
+              } else if (e.key === "ArrowRight") {
+                e.preventDefault();
+                setSplitPct((p) => Math.min(75, p + 2));
+              } else if (e.key === "Home") {
+                e.preventDefault();
+                setSplitPct(50);
+              }
+            }}
             onDoubleClick={() => setSplitPct(50)}
-            className="hidden w-2 shrink-0 cursor-col-resize items-center justify-center border-r border-[var(--border)] bg-[var(--bg)] transition hover:bg-[var(--accent-soft)] lg:flex"
+            className="hidden w-2 shrink-0 cursor-col-resize items-center justify-center border-r border-[var(--border)] bg-[var(--bg)] transition hover:bg-[var(--accent-soft)] focus-visible:bg-[var(--accent-soft)] lg:flex"
           >
             <GripVertical className="h-4 w-3 text-[var(--text-soft)]" />
           </div>
@@ -787,8 +1174,19 @@ export function SoloWorkspace() {
                   <span className="hidden font-mono text-[11px] text-[var(--text-muted)] xl:inline">
                     C++20 · GCC 14.1
                   </span>
-                  <span className="inline-block w-14 shrink-0 font-mono text-[11px] text-[var(--text-soft)]">
-                    {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : ""}
+                  <span
+                    role="status"
+                    className={`inline-block w-20 shrink-0 font-mono text-[11px] ${
+                      saveState === "error" ? "text-[var(--danger)]" : "text-[var(--text-soft)]"
+                    }`}
+                  >
+                    {saveState === "saving"
+                      ? "Saving…"
+                      : saveState === "saved"
+                        ? "Saved"
+                        : saveState === "error"
+                          ? "Save failed"
+                          : ""}
                   </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -797,33 +1195,49 @@ export function SoloWorkspace() {
                     disabled={running}
                     onClick={() => void handleRunTests()}
                     className="ed-btn-accent inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium disabled:opacity-60"
-                    title="Run all tests (Ctrl+Enter)"
+                    title="Run all tests (Ctrl/Cmd+Enter)"
                   >
-                    {running ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
-                    {running ? "Running…" : "Run"}
+                    {running ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Play className="h-3 w-3" />
+                    )}
+                    <span>{running ? "Running…" : "Run"}</span>
+                    <kbd className="ed-kbd ml-0.5 hidden bg-black/15 text-current sm:inline">
+                      ⌘/Ctrl+↵
+                    </kbd>
                   </button>
                   <button
                     type="button"
                     onClick={handleBeautifyCode}
                     className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text)]"
-                    title="Beautify C++ code (Shift+Alt+F)"
+                    title="Format C++ code (Shift+Alt+F)"
                   >
                     <AlignLeft className="h-3 w-3" />
                     Beautify
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleCodeChange(CPP_TEMPLATE)}
-                    className="rounded-md border border-[var(--border)] px-2 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text)]"
+                    onClick={handleCodeReset}
+                    title={confirmCodeReset ? "Click again to restore template" : "Reset to C++ template"}
+                    className={`rounded-md border px-2 py-1 text-xs transition ${
+                      confirmCodeReset
+                        ? "ed-btn-danger border-[var(--danger)] font-medium"
+                        : "border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                    }`}
                   >
-                    Reset
+                    {confirmCodeReset ? "Reset?" : "Reset"}
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleCopyCode()}
                     className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs font-medium"
                   >
-                    {copiedCode ? <Check className="h-3 w-3 text-[var(--success)]" /> : <Copy className="h-3 w-3" />}
+                    {copiedCode ? (
+                      <Check className="h-3 w-3 text-[var(--success)]" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
                     {copiedCode ? "Copied" : "Copy"}
                   </button>
                   <a
@@ -841,7 +1255,8 @@ export function SoloWorkspace() {
                 <MonacoEditor
                   height="100%"
                   language="cpp"
-                  theme={isLight ? "vs" : "vs-dark"}
+                  theme={isLight ? FCP_LIGHT_THEME : FCP_DARK_THEME}
+                  beforeMount={registerFcpMonacoThemes}
                   value={cppCode}
                   onChange={(val) => handleCodeChange(val ?? "")}
                   onMount={(editor, monaco) => {
@@ -871,12 +1286,31 @@ export function SoloWorkspace() {
 
             <div
               role="separator"
+              tabIndex={0}
               aria-orientation="horizontal"
               aria-label="Resize code editor and bottom panel"
+              aria-valuemin={28}
+              aria-valuemax={82}
+              aria-valuenow={Math.round(editorPct)}
               title="Drag to resize · double-click to reset"
-              onMouseDown={() => setDragging("horizontal")}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                setDragging("horizontal");
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setEditorPct((p) => Math.max(28, p - 2));
+                } else if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setEditorPct((p) => Math.min(82, p + 2));
+                } else if (e.key === "Home") {
+                  e.preventDefault();
+                  setEditorPct(60);
+                }
+              }}
               onDoubleClick={() => setEditorPct(60)}
-              className="hidden h-2 shrink-0 cursor-row-resize items-center justify-center border-y border-[var(--border)] bg-[var(--bg)] transition hover:bg-[var(--accent-soft)] lg:flex"
+              className="hidden h-2 shrink-0 cursor-row-resize items-center justify-center border-y border-[var(--border)] bg-[var(--bg)] transition hover:bg-[var(--accent-soft)] focus-visible:bg-[var(--accent-soft)] lg:flex"
             >
               <GripHorizontal className="h-3 w-4 text-[var(--text-soft)]" />
             </div>
@@ -887,42 +1321,42 @@ export function SoloWorkspace() {
               }`}
             >
               <div className="flex h-10 shrink-0 items-center justify-between gap-2 overflow-x-auto overflow-y-hidden border-b border-[var(--border)] bg-[var(--surface-subtle)] px-3 whitespace-nowrap">
-                <div className="flex items-center gap-1">
+                <div role="tablist" aria-label="Bottom panel" className="flex items-center gap-1">
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={dockTab === "tests"}
                     onClick={() => setDockTab("tests")}
                     className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
                       dockTab === "tests"
-                        ? "bg-[var(--surface)] text-[var(--text)] border border-[var(--border)]"
+                        ? "border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                         : "text-[var(--text-muted)] hover:text-[var(--text)]"
                     }`}
                   >
                     <FlaskConical className="h-3.5 w-3.5" />
                     Test cases ({testCases.length})
-                    {runResult && (
+                    {runBadge && (
                       <span
                         className={`font-mono text-[10px] ${
-                          runResult.allPassed
+                          runResult?.allPassed
                             ? "text-[var(--success)]"
-                            : runResult.compileError
+                            : runResult?.compileError
                               ? "text-[var(--danger)]"
                               : "text-[var(--warn)]"
                         }`}
                       >
-                        {runResult.compileError
-                          ? "CE"
-                          : runResult.gradedCount > 0
-                            ? `${runResult.passedCount}/${runResult.gradedCount}`
-                            : "ran"}
+                        {runBadge}
                       </span>
                     )}
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={dockTab === "ai"}
                     onClick={() => setDockTab("ai")}
                     className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
                       dockTab === "ai"
-                        ? "bg-[var(--surface)] text-[var(--accent)] border border-[var(--border)]"
+                        ? "border border-[var(--border)] bg-[var(--surface)] text-[var(--accent)]"
                         : "text-[var(--text-muted)] hover:text-[var(--text)]"
                     }`}
                   >
@@ -942,7 +1376,11 @@ export function SoloWorkspace() {
                     onClick={() =>
                       persistTests([
                         ...testCases,
-                        { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, input: "", expected: "" },
+                        {
+                          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                          input: "",
+                          expected: "",
+                        },
                       ])
                     }
                     className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px] font-medium disabled:opacity-50"
@@ -955,14 +1393,21 @@ export function SoloWorkspace() {
               {dockTab === "tests" ? (
                 <div className="min-h-0 flex-1 overflow-y-auto p-3">
                   {runResult?.compileError && (
-                    <pre className="mb-3 overflow-x-auto rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] p-3 font-mono text-xs text-[var(--danger)]">
+                    <pre
+                      role="alert"
+                      className="mb-3 overflow-x-auto rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] p-3 font-mono text-xs text-[var(--danger)]"
+                    >
                       {runResult.compileError}
                     </pre>
                   )}
                   {runResult?.allPassed && (
-                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--success)]/30 bg-[var(--success-soft)] px-3 py-2 text-xs text-[var(--success)]">
+                    <div
+                      role="status"
+                      className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--success)]/30 bg-[var(--success-soft)] px-3 py-2 text-xs text-[var(--success)]"
+                    >
                       <span className="font-medium">
-                        All {runResult.passedCount}/{runResult.gradedCount} tests passed ({runResult.engine}).
+                        All {runResult.passedCount}/{runResult.gradedCount} tests passed (
+                        {runResult.engine}).
                       </span>
                       <button
                         type="button"
@@ -974,7 +1419,10 @@ export function SoloWorkspace() {
                     </div>
                   )}
                   {runError && (
-                    <p className="mb-3 rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+                    <p
+                      role="alert"
+                      className="mb-3 rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]"
+                    >
                       {runError}
                     </p>
                   )}
@@ -997,7 +1445,11 @@ export function SoloWorkspace() {
                                         : "text-[var(--text-muted)]"
                                   }`}
                                 >
-                                  {r.passed === true ? "Passed" : r.passed === false ? "Mismatch" : r.status}
+                                  {r.passed === true
+                                    ? "Passed"
+                                    : r.passed === false
+                                      ? "Wrong answer"
+                                      : r.status}
                                   {r.time ? ` · ${r.time}s` : ""}
                                 </span>
                               )}
@@ -1005,7 +1457,10 @@ export function SoloWorkspace() {
                             {testCases.length > 1 && (
                               <button
                                 type="button"
-                                onClick={() => persistTests(testCases.filter((item) => item.id !== tc.id))}
+                                onClick={() => {
+                                  clearResultForCase(tc.id);
+                                  persistTests(testCases.filter((item) => item.id !== tc.id));
+                                }}
                                 className="text-[var(--text-muted)] hover:text-[var(--danger)]"
                                 aria-label={`Remove case ${idx + 1}`}
                               >
@@ -1015,27 +1470,35 @@ export function SoloWorkspace() {
                           </div>
                           <div className="grid gap-2 sm:grid-cols-2">
                             <textarea
+                              data-fcp-test-input="true"
+                              aria-label={`Case ${idx + 1} input`}
                               value={tc.input}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                clearResultForCase(tc.id);
                                 persistTests(
                                   testCases.map((item) =>
                                     item.id === tc.id ? { ...item, input: e.target.value } : item
                                   )
-                                )
-                              }
+                                );
+                              }}
                               placeholder="Input"
                               rows={2}
                               className="w-full rounded border border-[var(--border)] bg-[var(--surface)] p-2 font-mono text-xs text-[var(--text)] outline-none focus:border-[var(--accent)]"
                             />
                             <textarea
+                              data-fcp-test-input="true"
+                              aria-label={`Case ${idx + 1} expected output`}
                               value={tc.expected}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                clearResultForCase(tc.id);
                                 persistTests(
                                   testCases.map((item) =>
-                                    item.id === tc.id ? { ...item, expected: e.target.value } : item
+                                    item.id === tc.id
+                                      ? { ...item, expected: e.target.value }
+                                      : item
                                   )
-                                )
-                              }
+                                );
+                              }}
                               placeholder="Expected output"
                               rows={2}
                               className="w-full rounded border border-[var(--border)] bg-[var(--surface)] p-2 font-mono text-xs text-[var(--text)] outline-none focus:border-[var(--accent)]"
@@ -1068,6 +1531,7 @@ export function SoloWorkspace() {
                     onRefresh={fetchSolo}
                     onApplySolo={applySolo}
                     onGiveUp={handleGiveUp}
+                    onRetryNotes={retryNotes}
                   />
                 </div>
               )}

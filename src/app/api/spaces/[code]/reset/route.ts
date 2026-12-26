@@ -19,12 +19,12 @@ export async function POST(
     );
   }
 
-  const updated = await resetSpaceTimer(existing.code);
+  const updated = await resetSpaceTimer(existing.code, actorId);
   if (!updated) {
-    return NextResponse.json({ error: "Space not found." }, { status: 404 });
+    return NextResponse.json({ error: "Only the space creator can reset the timer." }, { status: 403 });
   }
 
   const res = NextResponse.json({ space: toSpaceView(updated, actorId) });
-  if (isNew) attachGuestCookie(res, guestId);
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

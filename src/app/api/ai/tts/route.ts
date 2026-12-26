@@ -1,41 +1,48 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { attachGuestCookie, resolveGuestSession } from "@/lib/guest";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { attachGuestCookie, getClientIp, resolveGuestSession } from "@/lib/guest";
+import { checkDualRateLimit } from "@/lib/rate-limit";
 import { chatLangToSarvamCode, sarvamTts } from "@/lib/sarvam";
 
+const ALLOWED_SPEAKERS = ["shubh", "anushka", "abhilash", "manisha", "vidya", "arya", "karun", "hitesh"] as const;
+
 const ttsSchema = z.object({
-  text: z.string().trim().min(1).max(2400),
+  text: z.string().trim().min(1).max(1200),
   chatLang: z.enum(["hinglish", "hindi", "english"]),
-  speaker: z.string().trim().min(1).max(40).optional(),
+  speaker: z.enum(ALLOWED_SPEAKERS).optional(),
 });
 
 export async function POST(req: Request) {
   const { guestId, isNew } = await resolveGuestSession(req);
-  const actorId = `guest:${guestId}`;
-
-  const rl = checkRateLimit(`ai-tts:${actorId}`, 30, 60000);
+  const ip = getClientIp(req);
+  const rl = checkDualRateLimit("ai-tts", `guest:${guestId}`, ip, 30, 60_000);
   if (!rl.ok) {
     const retryAfter = Math.max(1, Math.ceil((rl.resetAt - Date.now()) / 1000));
-    return NextResponse.json(
+    const res = NextResponse.json(
       { error: "Text-to-speech rate limit reached. Try again shortly.", resetAt: rl.resetAt },
       { status: 429, headers: { "Retry-After": String(retryAfter) } }
     );
+    if (isNew) attachGuestCookie(res, guestId, req);
+    return res;
   }
 
   let body: unknown;
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+    const res = NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+    if (isNew) attachGuestCookie(res, guestId, req);
+    return res;
   }
 
   const parsed = ttsSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json(
+    const res = NextResponse.json(
       { error: parsed.error.issues[0]?.message ?? "Invalid TTS request." },
       { status: 400 }
     );
+    if (isNew) attachGuestCookie(res, guestId, req);
+    return res;
   }
 
   const languageCode = chatLangToSarvamCode(parsed.data.chatLang);
@@ -48,14 +55,19 @@ export async function POST(req: Request) {
     );
     const res = NextResponse.json({
       audioBase64: result.audioBase64,
-      format: "wav",
+      format: result.format,
       mimeType: result.mimeType,
       requestId: result.requestId,
     });
-    if (isNew) attachGuestCookie(res, guestId);
+    if (isNew) attachGuestCookie(res, guestId, req);
     return res;
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Text-to-speech failed.";
-    return NextResponse.json({ error: message }, { status: 502 });
+    console.error("TTS error:", err instanceof Error ? err.message : err);
+    const res = NextResponse.json(
+      { error: "Voice synthesis failed right now." },
+      { status: 502 }
+    );
+    if (isNew) attachGuestCookie(res, guestId, req);
+    return res;
   }
 }

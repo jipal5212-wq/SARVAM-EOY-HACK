@@ -9,6 +9,7 @@ export interface SoloTestCase {
 export interface SoloHint {
   id: string;
   level: 1 | 2 | 3;
+  lang?: ChatLang;
   content: string;
   createdAt: string;
 }
@@ -62,8 +63,8 @@ export interface SoloSolutionView {
 
 export interface SoloView {
   problem: SoloProblemView | null;
-  overview: string | null;
   startedAt: string | null;
+  serverNowMs: number;
   demoUnlocked: boolean;
   gaveUp: boolean;
   gaveUpAt: string | null;

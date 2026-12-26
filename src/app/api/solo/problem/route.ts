@@ -1,26 +1,30 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { fetchCfStatementFromDataset } from "@/lib/cf-dataset";
-import { lookupProblemById } from "@/lib/codeforces";
-import { attachGuestCookie, resolveGuestSession } from "@/lib/guest";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { buildProblemUrl, lookupProblemById } from "@/lib/codeforces";
+import { attachGuestCookie, getClientIp, resolveGuestSession } from "@/lib/guest";
+import { checkDualRateLimit } from "@/lib/rate-limit";
 import { setSoloProblem, toSoloView } from "@/lib/solo";
-import { triggerSoloEditorialAgent } from "@/lib/solo-editorial";
+import { runSoloEditorialAgent } from "@/lib/solo-editorial";
 import { parseProblemInput } from "@/lib/spaces";
 
-const schema = z.object({
+export const maxDuration = 60;
+
+const problemSchema = z.object({
   problemInput: z.string().trim().min(2).max(240),
 });
 
 export async function POST(req: NextRequest) {
   const { guestId, isNew } = await resolveGuestSession(req);
-  const limit = checkRateLimit(`solo_problem:${guestId}`, 10, 60_000);
+  const limit = checkDualRateLimit("solo_problem", `guest:${guestId}`, getClientIp(req), 10, 60_000);
   if (!limit.ok) {
     const retryAfter = Math.max(1, Math.ceil((limit.resetAt - Date.now()) / 1000));
-    return NextResponse.json(
+    const res = NextResponse.json(
       { error: "Too many problem loads. Wait a moment.", resetAt: limit.resetAt },
       { status: 429, headers: { "Retry-After": String(retryAfter) } }
     );
+    if (isNew) attachGuestCookie(res, guestId, req);
+    return res;
   }
 
   let body: unknown;
@@ -30,34 +34,29 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
-  const parsed = schema.safeParse(body);
+  const parsed = problemSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Enter a problem ID like 112B or 1750C." }, { status: 400 });
+    return NextResponse.json(
+      { error: "Enter a Codeforces problem ID like 1750C or 112B." },
+      { status: 400 }
+    );
   }
 
   const id = parseProblemInput(parsed.data.problemInput);
   if (!id) {
     return NextResponse.json(
-      { error: "Try a problem ID like 112B, 1750C, or a Codeforces problem URL." },
+      { error: "Could not parse problem ID. Try 1750C, 112B, or a Codeforces URL." },
       { status: 400 }
     );
   }
 
-  let problem;
-  let dataset = null;
-  try {
-    const [cfMeta, cfData] = await Promise.all([
-      lookupProblemById(id.contestId, id.index),
-      fetchCfStatementFromDataset(id.contestId, id.index).catch(() => null),
-    ]);
-    problem = cfMeta;
-    dataset = cfData;
-  } catch {
-    return NextResponse.json(
-      { error: "Could not reach Codeforces API right now. Try again." },
-      { status: 502 }
-    );
-  }
+  const [cfRes, dsRes] = await Promise.allSettled([
+    lookupProblemById(id.contestId, id.index),
+    fetchCfStatementFromDataset(id.contestId, id.index),
+  ]);
+
+  let problem = cfRes.status === "fulfilled" ? cfRes.value : null;
+  const dataset = dsRes.status === "fulfilled" ? dsRes.value : null;
 
   if (!problem && dataset) {
     problem = {
@@ -67,11 +66,17 @@ export async function POST(req: NextRequest) {
       rating: 800,
       tags: [],
       key: id.key,
-      url: `https://codeforces.com/problemset/problem/${id.contestId}/${id.index}`,
+      url: buildProblemUrl(id.contestId, id.index),
     };
   }
 
   if (!problem) {
+    if (cfRes.status === "rejected" && dsRes.status === "rejected") {
+      return NextResponse.json(
+        { error: "Could not reach Codeforces right now. Try again shortly." },
+        { status: 502 }
+      );
+    }
     return NextResponse.json(
       { error: `Problem ${id.key} was not found on Codeforces.` },
       { status: 404 }
@@ -79,9 +84,8 @@ export async function POST(req: NextRequest) {
   }
 
   const session = await setSoloProblem(guestId, problem, dataset);
-  triggerSoloEditorialAgent(guestId, true);
-
+  after(() => runSoloEditorialAgent(guestId, true));
   const res = NextResponse.json({ solo: toSoloView(session) });
-  if (isNew) attachGuestCookie(res, guestId);
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }

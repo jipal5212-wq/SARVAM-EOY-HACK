@@ -12,12 +12,13 @@ export const SPACE_DISCUSS_UNLOCK_MINUTES = 30;
 export const DEFAULT_SPACE_DURATION_MINUTES = 45;
 export const MIN_SPACE_DURATION_MINUTES = 5;
 export const MAX_SPACE_DURATION_MINUTES = 180;
-export const SPACE_MEMBER_TIMEOUT_MS = 120_000;
-export const SPACE_HEARTBEAT_FLUSH_MS = 15_000;
+export const SPACE_MEMBER_TIMEOUT_MS = 30 * 60_000;
+export const SPACE_HEARTBEAT_FLUSH_MS = 30_000;
 export const SPACE_IDLE_TTL_MS = 2 * 60 * 60_000;
 export const SPACE_POST_END_TTL_MS = 60 * 60_000;
 export const SPACE_MAX_REACTIONS = 10;
-export const SPACE_MAX_MESSAGES = 100;
+export const SPACE_MAX_PEER_MESSAGES = 100;
+export const SPACE_MAX_AI_MESSAGES_PER_USER = 50;
 
 export const FUNNY_EMOJIS = [
   "😂",
@@ -77,6 +78,7 @@ export interface SpaceHint {
   id: string;
   userId: string;
   level: 1 | 2 | 3;
+  lang?: ChatLang;
   content: string;
   createdAt: string;
 }
@@ -128,6 +130,7 @@ export interface SpaceRecord {
   endsAt: string | null;
   testCases: SpaceTestCase[];
   editorialStatus: EditorialStatus;
+  editorialStartedAt?: string | null;
   editorialError: string | null;
   editorial: EditorialBrief | null;
   officialEditorial?: string | null;
@@ -135,6 +138,7 @@ export interface SpaceRecord {
   hints: SpaceHint[];
   messages: SpaceMessage[];
   reactions: SpaceReaction[];
+  revision?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -187,6 +191,7 @@ export interface SpaceView {
   aiMessages: SpaceMessage[];
   peerMessages: SpaceMessage[];
   reactions: SpaceReaction[];
+  revision: number;
   updatedAt: string;
 }
 
@@ -216,12 +221,40 @@ const SPACES_PATH = path.join(DATA_DIR, "spaces.json");
 
 let writeQueue: Promise<unknown> = Promise.resolve();
 
+function bump(space: SpaceRecord, nowIso?: string): void {
+  space.revision = (space.revision ?? 0) + 1;
+  space.updatedAt = nowIso ?? new Date().toISOString();
+}
+
+function capMessages(messages: SpaceMessage[]): SpaceMessage[] {
+  const peer: SpaceMessage[] = [];
+  const aiByUser = new Map<string, SpaceMessage[]>();
+  for (const m of messages) {
+    if (m.channel === "peer") {
+      peer.push(m);
+    } else {
+      const list = aiByUser.get(m.userId) ?? [];
+      list.push(m);
+      aiByUser.set(m.userId, list);
+    }
+  }
+  const kept: SpaceMessage[] = [...peer.slice(-SPACE_MAX_PEER_MESSAGES)];
+  for (const list of aiByUser.values()) {
+    kept.push(...list.slice(-SPACE_MAX_AI_MESSAGES_PER_USER));
+  }
+  kept.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  return kept;
+}
+
 async function readSpacesStore(): Promise<SpacesStoreData> {
   try {
     const raw = await fs.readFile(SPACES_PATH, "utf8");
     const parsed = JSON.parse(raw) as Partial<SpacesStoreData>;
     return { spaces: Array.isArray(parsed.spaces) ? parsed.spaces : [] };
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      console.error("Spaces store read warning:", err instanceof Error ? err.message : err);
+    }
     return { spaces: [] };
   }
 }
@@ -229,8 +262,21 @@ async function readSpacesStore(): Promise<SpacesStoreData> {
 async function writeSpacesStore(data: SpacesStoreData): Promise<void> {
   await fs.mkdir(DATA_DIR, { recursive: true });
   const tempPath = `${SPACES_PATH}.${crypto.randomUUID()}.tmp`;
-  await fs.writeFile(tempPath, JSON.stringify(data, null, 2), "utf8");
+  await fs.writeFile(tempPath, JSON.stringify(data), "utf8");
   await fs.rename(tempPath, SPACES_PATH);
+}
+
+function getSpaceEndsMs(space: SpaceRecord): number | null {
+  if (space.endsAt) {
+    const parsed = Date.parse(space.endsAt);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  if (space.startedAt) {
+    const startMs = Date.parse(space.startedAt);
+    const dur = space.durationMinutes || DEFAULT_SPACE_DURATION_MINUTES;
+    if (Number.isFinite(startMs)) return startMs + dur * 60 * 1000;
+  }
+  return null;
 }
 
 function pruneStore(store: SpacesStoreData, nowMs: number): boolean {
@@ -261,7 +307,7 @@ function pruneStore(store: SpacesStoreData, nowMs: number): boolean {
       if (!space.members.some((m) => m.userId === space.ownerUserId)) {
         space.ownerUserId = space.members[0].userId;
       }
-      space.updatedAt = new Date(nowMs).toISOString();
+      bump(space, new Date(nowMs).toISOString());
     }
     kept.push(space);
   }
@@ -284,7 +330,7 @@ function mutateSpaces<T>(fn: (store: SpacesStoreData) => T | Promise<T>): Promis
   return next;
 }
 
-export function generateSpaceCode(): string {
+function generateSpaceCode(): string {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let out = "";
   for (let i = 0; i < 6; i += 1) {
@@ -302,7 +348,7 @@ export function parseProblemInput(
   }
 
   const urlMatch = cleaned.match(
-    /codeforces\.com\/(?:problemset\/problem|contest)\/(\d+)\/(?:problem\/)?([A-Za-z]\d?)/i
+    /codeforces\.com\/(?:problemset\/problem|contest)\/(\d+)\/(?:problem\/)?([A-Za-z]\d{0,2})/i
   );
   if (urlMatch) {
     const contestId = Number(urlMatch[1]);
@@ -310,7 +356,7 @@ export function parseProblemInput(
     return { contestId, index, key: `${contestId}${index}` };
   }
 
-  const compactMatch = cleaned.match(/^(\d+)\s*[\/\-:\s]?\s*([A-Za-z]\d?)$/);
+  const compactMatch = cleaned.match(/^(?:CF\s*)?(\d+)\s*[\/\-:\s]?\s*([A-Za-z]\d{0,2})$/i);
   if (compactMatch) {
     const contestId = Number(compactMatch[1]);
     const index = compactMatch[2].toUpperCase();
@@ -343,19 +389,6 @@ export function buildSpaceStatementText(problem: SpaceProblemInfo): string {
     .join("\n\n");
 }
 
-function getSpaceEndsMs(space: SpaceRecord): number | null {
-  if (space.endsAt) {
-    const parsed = Date.parse(space.endsAt);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  if (space.startedAt) {
-    const startMs = Date.parse(space.startedAt);
-    const dur = space.durationMinutes || DEFAULT_SPACE_DURATION_MINUTES;
-    if (Number.isFinite(startMs)) return startMs + dur * 60 * 1000;
-  }
-  return null;
-}
-
 export function toSpaceView(space: SpaceRecord, viewerUserId: string): SpaceView {
   const nowMs = Date.now();
   const durationMinutes =
@@ -369,7 +402,9 @@ export function toSpaceView(space: SpaceRecord, viewerUserId: string): SpaceView
       ? Math.floor((nowMs - startedMs) / 1000)
       : 0;
   const elapsedMinutes = elapsedSeconds / 60;
-  const remainingSeconds = endsMs ? Math.max(0, Math.ceil((endsMs - nowMs) / 1000)) : durationMinutes * 60;
+  const remainingSeconds = endsMs
+    ? Math.max(0, Math.ceil((endsMs - nowMs) / 1000))
+    : durationMinutes * 60;
   const timerEnded = Boolean(endsMs && nowMs >= endsMs);
   const timerRunning = Boolean(startedMs && endsMs && nowMs < endsMs);
   const codesRevealed = timerEnded;
@@ -377,20 +412,21 @@ export function toSpaceView(space: SpaceRecord, viewerUserId: string): SpaceView
   const hintsUnlockSec = SPACE_HINTS_UNLOCK_MINUTES * 60;
   const discussUnlockSec = SPACE_DISCUSS_UNLOCK_MINUTES * 60;
   const hintsUnlocked = timerEnded || (Boolean(space.startedAt) && elapsedSeconds >= hintsUnlockSec);
-  const discussUnlocked = timerEnded || (Boolean(space.startedAt) && elapsedSeconds >= discussUnlockSec);
+  const discussUnlocked =
+    timerEnded || (Boolean(space.startedAt) && elapsedSeconds >= discussUnlockSec);
   const secondsToHints = timerEnded
     ? 0
     : space.startedAt
-      ? Math.max(0, hintsUnlockSec - elapsedSeconds)
-      : hintsUnlockSec;
+      ? Math.min(remainingSeconds, Math.max(0, hintsUnlockSec - elapsedSeconds))
+      : Math.min(durationMinutes * 60, hintsUnlockSec);
   const secondsToDiscuss = timerEnded
     ? 0
     : space.startedAt
-      ? Math.max(0, discussUnlockSec - elapsedSeconds)
-      : discussUnlockSec;
+      ? Math.min(remainingSeconds, Math.max(0, discussUnlockSec - elapsedSeconds))
+      : Math.min(durationMinutes * 60, discussUnlockSec);
 
   const selfMember = space.members.find((m) => m.userId === viewerUserId);
-  const reactions = Array.isArray(space.reactions) ? space.reactions.slice(-30) : [];
+  const reactions = Array.isArray(space.reactions) ? space.reactions.slice(-SPACE_MAX_REACTIONS) : [];
 
   return {
     id: space.id,
@@ -444,6 +480,7 @@ export function toSpaceView(space: SpaceRecord, viewerUserId: string): SpaceView
     aiMessages: space.messages.filter((m) => m.channel === "ai" && m.userId === viewerUserId),
     peerMessages: space.messages.filter((m) => m.channel === "peer"),
     reactions,
+    revision: space.revision ?? 0,
     updatedAt: space.updatedAt,
   };
 }
@@ -577,6 +614,7 @@ export async function createSpace(input: {
       endsAt: null,
       testCases: [{ id: crypto.randomUUID(), input: "", expected: "" }],
       editorialStatus: "idle",
+      editorialStartedAt: null,
       editorialError: null,
       editorial: null,
       officialEditorial: null,
@@ -584,6 +622,7 @@ export async function createSpace(input: {
       hints: [],
       messages: [],
       reactions: [],
+      revision: 1,
       createdAt: now,
       updatedAt: now,
     };
@@ -604,12 +643,13 @@ export async function joinSpace(input: {
     if (!space) {
       return { ok: false, status: 404, error: "Space not found. Check the space ID." };
     }
+    const now = new Date().toISOString();
     const existing = space.members.find((m) => m.userId === input.userId);
     if (existing) {
       if (input.handle.trim()) existing.handle = input.handle.trim().slice(0, 24);
       if (input.displayName.trim()) existing.displayName = input.displayName.trim().slice(0, 32);
-      existing.lastSeenAt = new Date().toISOString();
-      space.updatedAt = existing.lastSeenAt;
+      existing.lastSeenAt = now;
+      bump(space, now);
       return { ok: true, space };
     }
     if (space.members.length >= MAX_SPACE_MEMBERS) {
@@ -619,7 +659,6 @@ export async function joinSpace(input: {
         error: `This space is full (${MAX_SPACE_MEMBERS}/${MAX_SPACE_MEMBERS} members).`,
       };
     }
-    const now = new Date().toISOString();
     space.members.push({
       userId: input.userId,
       handle: input.handle.trim().slice(0, 24) || `Coder ${space.members.length + 1}`,
@@ -629,10 +668,10 @@ export async function joinSpace(input: {
       code: DEFAULT_CPP_TEMPLATE,
       codeUpdatedAt: now,
       passedCount: 0,
-      totalCases: space.testCases.length,
+      totalCases: 0,
       lastRunAt: null,
     });
-    space.updatedAt = now;
+    bump(space, now);
     return { ok: true, space };
   });
 }
@@ -655,13 +694,14 @@ export async function leaveSpace(code: string, userId: string): Promise<boolean>
     if (space.ownerUserId === userId) {
       space.ownerUserId = space.members[0].userId;
     }
-    space.updatedAt = new Date().toISOString();
+    bump(space);
     return true;
   });
 }
 
 export async function setSpaceProblem(
   code: string,
+  ownerUserId: string,
   problem: CfProblem,
   dataset?: {
     statement: StructuredCfStatement;
@@ -671,7 +711,7 @@ export async function setSpaceProblem(
   const normalized = code.trim().toUpperCase();
   return mutateSpaces((store) => {
     const space = store.spaces.find((s) => s.code === normalized);
-    if (!space) return null;
+    if (!space || space.ownerUserId !== ownerUserId) return null;
     const now = new Date().toISOString();
     const datasetCases = dataset?.statement.examples?.map((ex, i) => ({
       id: `sample-${i + 1}-${Date.now()}`,
@@ -692,6 +732,7 @@ export async function setSpaceProblem(
     space.startedAt = null;
     space.endsAt = null;
     space.editorialStatus = "preparing";
+    space.editorialStartedAt = now;
     space.editorialError = null;
     space.editorial = null;
     space.officialEditorial = dataset?.officialEditorial ?? null;
@@ -704,19 +745,22 @@ export async function setSpaceProblem(
         ? datasetCases
         : [{ id: crypto.randomUUID(), input: "", expected: "" }];
     for (const member of space.members) {
+      member.code = DEFAULT_CPP_TEMPLATE;
+      member.codeUpdatedAt = now;
       member.passedCount = 0;
       member.totalCases = 0;
       member.lastRunAt = null;
     }
-    space.updatedAt = now;
+    bump(space, now);
     return space;
   });
 }
 
 export async function setSpaceDuration(
   code: string,
+  ownerUserId: string,
   durationMinutes: number
-): Promise<SpaceRecord | null> {
+): Promise<{ ok: true; space: SpaceRecord } | { ok: false; status: number; error: string }> {
   const normalized = code.trim().toUpperCase();
   const safe = Math.min(
     MAX_SPACE_DURATION_MINUTES,
@@ -724,67 +768,87 @@ export async function setSpaceDuration(
   );
   return mutateSpaces((store) => {
     const space = store.spaces.find((s) => s.code === normalized);
-    if (!space) return null;
-    space.durationMinutes = safe;
-    if (space.startedAt) {
-      const startMs = Date.parse(space.startedAt);
-      if (Number.isFinite(startMs)) {
-        space.endsAt = new Date(startMs + safe * 60 * 1000).toISOString();
-      }
+    if (!space) return { ok: false, status: 404, error: "Space not found." };
+    if (space.ownerUserId !== ownerUserId) {
+      return { ok: false, status: 403, error: "Only the space creator can change duration." };
     }
-    space.updatedAt = new Date().toISOString();
-    return space;
+    if (space.startedAt) {
+      return {
+        ok: false,
+        status: 409,
+        error: "Reset the round before changing the timer duration.",
+      };
+    }
+    space.durationMinutes = safe;
+    bump(space);
+    return { ok: true, space };
   });
 }
 
 export async function startSpaceTimer(
   code: string,
+  ownerUserId: string,
   durationMinutes?: number
 ): Promise<SpaceRecord | null> {
   const normalized = code.trim().toUpperCase();
   return mutateSpaces((store) => {
     const space = store.spaces.find((s) => s.code === normalized);
-    if (!space || !space.problem) return null;
+    if (!space || !space.problem || space.ownerUserId !== ownerUserId) return null;
     const nowMs = Date.now();
-    const safeDuration =
-      typeof durationMinutes === "number" && Number.isFinite(durationMinutes)
-        ? Math.min(MAX_SPACE_DURATION_MINUTES, Math.max(MIN_SPACE_DURATION_MINUTES, Math.round(durationMinutes)))
-        : space.durationMinutes || DEFAULT_SPACE_DURATION_MINUTES;
-    space.durationMinutes = safeDuration;
     if (!space.startedAt) {
+      const safeDuration =
+        typeof durationMinutes === "number" && Number.isFinite(durationMinutes)
+          ? Math.min(
+              MAX_SPACE_DURATION_MINUTES,
+              Math.max(MIN_SPACE_DURATION_MINUTES, Math.round(durationMinutes))
+            )
+          : space.durationMinutes || DEFAULT_SPACE_DURATION_MINUTES;
+      space.durationMinutes = safeDuration;
       space.startedAt = new Date(nowMs).toISOString();
       space.endsAt = new Date(nowMs + safeDuration * 60 * 1000).toISOString();
       space.reactions = [];
     }
-    space.updatedAt = new Date(nowMs).toISOString();
+    bump(space, new Date(nowMs).toISOString());
     return space;
   });
 }
 
-export async function resetSpaceTimer(code: string): Promise<SpaceRecord | null> {
+export async function resetSpaceTimer(
+  code: string,
+  ownerUserId: string
+): Promise<SpaceRecord | null> {
   const normalized = code.trim().toUpperCase();
   return mutateSpaces((store) => {
     const space = store.spaces.find((s) => s.code === normalized);
-    if (!space) return null;
+    if (!space || space.ownerUserId !== ownerUserId) return null;
     space.startedAt = null;
     space.endsAt = null;
     space.hints = [];
     space.messages = [];
     space.reactions = [];
-    space.updatedAt = new Date().toISOString();
+    for (const m of space.members) {
+      m.passedCount = 0;
+      m.totalCases = 0;
+      m.lastRunAt = null;
+    }
+    bump(space);
     return space;
   });
 }
 
 export async function updateSpaceStatement(
   code: string,
+  memberUserId: string,
   pastedStatement: string,
-  extractedCases?: SpaceTestCase[]
+  extractedCases?: SpaceTestCase[],
+  expectedProblemKey?: string
 ): Promise<SpaceRecord | null> {
   const normalized = code.trim().toUpperCase();
   return mutateSpaces((store) => {
     const space = store.spaces.find((s) => s.code === normalized);
     if (!space || !space.problem) return null;
+    if (!space.members.some((m) => m.userId === memberUserId)) return null;
+    if (expectedProblemKey && space.problem.key !== expectedProblemKey) return null;
     space.problem.pastedStatement = pastedStatement.slice(0, 14000);
     if (extractedCases && extractedCases.length > 0) {
       space.testCases = extractedCases.slice(0, 10).map((tc) => ({
@@ -793,25 +857,29 @@ export async function updateSpaceStatement(
         expected: tc.expected.slice(0, 20000),
       }));
     }
-    space.updatedAt = new Date().toISOString();
+    bump(space);
     return space;
   });
 }
 
 export async function saveSpaceTestCases(
   code: string,
-  testCases: SpaceTestCase[]
+  memberUserId: string,
+  testCases: SpaceTestCase[],
+  expectedProblemKey?: string
 ): Promise<SpaceRecord | null> {
   const normalized = code.trim().toUpperCase();
   return mutateSpaces((store) => {
     const space = store.spaces.find((s) => s.code === normalized);
     if (!space) return null;
+    if (!space.members.some((m) => m.userId === memberUserId)) return null;
+    if (expectedProblemKey && space.problem?.key !== expectedProblemKey) return null;
     space.testCases = testCases.slice(0, 10).map((tc) => ({
       id: tc.id || crypto.randomUUID(),
       input: tc.input.slice(0, 20000),
       expected: tc.expected.slice(0, 20000),
     }));
-    space.updatedAt = new Date().toISOString();
+    bump(space);
     return space;
   });
 }
@@ -819,17 +887,21 @@ export async function saveSpaceTestCases(
 export async function saveMemberCode(
   code: string,
   userId: string,
-  cppCode: string
+  cppCode: string,
+  expectedProblemKey?: string
 ): Promise<boolean> {
   const normalized = code.trim().toUpperCase();
   return mutateSpaces((store) => {
     const space = store.spaces.find((s) => s.code === normalized);
     if (!space) return false;
+    if (expectedProblemKey && space.problem?.key !== expectedProblemKey) return false;
     const member = space.members.find((m) => m.userId === userId);
     if (!member) return false;
+    const now = new Date().toISOString();
     member.code = cppCode.slice(0, 60000);
-    member.codeUpdatedAt = new Date().toISOString();
-    space.updatedAt = member.codeUpdatedAt;
+    member.codeUpdatedAt = now;
+    member.lastSeenAt = now;
+    bump(space, now);
     return true;
   });
 }
@@ -838,18 +910,27 @@ export async function saveMemberRunSummary(
   code: string,
   userId: string,
   passedCount: number,
-  totalCases: number
+  totalCases: number,
+  cppCode?: string,
+  expectedProblemKey?: string
 ): Promise<void> {
   const normalized = code.trim().toUpperCase();
   await mutateSpaces((store) => {
     const space = store.spaces.find((s) => s.code === normalized);
     if (!space) return;
+    if (expectedProblemKey && space.problem?.key !== expectedProblemKey) return;
     const member = space.members.find((m) => m.userId === userId);
     if (!member) return;
+    const now = new Date().toISOString();
+    if (cppCode !== undefined) {
+      member.code = cppCode.slice(0, 60000);
+      member.codeUpdatedAt = now;
+    }
     member.passedCount = passedCount;
     member.totalCases = totalCases;
-    member.lastRunAt = new Date().toISOString();
-    space.updatedAt = member.lastRunAt;
+    member.lastRunAt = now;
+    member.lastSeenAt = now;
+    bump(space, now);
   });
 }
 
@@ -868,7 +949,11 @@ export async function setSpaceEditorialResult(
   await mutateSpaces((store) => {
     const space = store.spaces.find((s) => s.code === normalized);
     if (!space || space.problem?.key !== problemKey) return;
+    const now = new Date().toISOString();
     space.editorialStatus = update.status;
+    if (update.status === "preparing") {
+      space.editorialStartedAt = now;
+    }
     if (update.editorial !== undefined) {
       space.editorial = update.editorial;
     }
@@ -879,47 +964,57 @@ export async function setSpaceEditorialResult(
       space.editorialSource = update.editorialSource;
     }
     space.editorialError = update.error ?? null;
-    space.updatedAt = new Date().toISOString();
+    bump(space, now);
   });
 }
 
 export async function saveSpaceHint(
   code: string,
-  hint: Omit<SpaceHint, "id" | "createdAt">
+  hint: Omit<SpaceHint, "id" | "createdAt">,
+  expectedProblemKey?: string,
+  expectedStartedAt?: string | null
 ): Promise<SpaceHint | null> {
   const normalized = code.trim().toUpperCase();
   return mutateSpaces((store) => {
     const space = store.spaces.find((s) => s.code === normalized);
-    if (!space) return null;
+    if (!space || !space.members.some((m) => m.userId === hint.userId)) return null;
+    if (expectedProblemKey && space.problem?.key !== expectedProblemKey) return null;
+    if (expectedStartedAt !== undefined && space.startedAt !== expectedStartedAt) return null;
     const existing = space.hints.find(
       (h) => h.userId === hint.userId && h.level === hint.level
     );
     if (existing) {
       existing.content = hint.content;
-      space.updatedAt = new Date().toISOString();
+      existing.lang = hint.lang;
+      bump(space);
       return existing;
     }
     const created: SpaceHint = {
       id: crypto.randomUUID(),
       userId: hint.userId,
       level: hint.level,
+      lang: hint.lang,
       content: hint.content,
       createdAt: new Date().toISOString(),
     };
     space.hints.push(created);
-    space.updatedAt = created.createdAt;
+    bump(space, created.createdAt);
     return created;
   });
 }
 
 export async function addSpaceMessage(
   code: string,
-  msg: Omit<SpaceMessage, "id" | "createdAt">
+  msg: Omit<SpaceMessage, "id" | "createdAt">,
+  expectedProblemKey?: string,
+  expectedStartedAt?: string | null
 ): Promise<SpaceMessage | null> {
   const normalized = code.trim().toUpperCase();
   return mutateSpaces((store) => {
     const space = store.spaces.find((s) => s.code === normalized);
-    if (!space) return null;
+    if (!space || !space.members.some((m) => m.userId === msg.userId)) return null;
+    if (expectedProblemKey && space.problem?.key !== expectedProblemKey) return null;
+    if (expectedStartedAt !== undefined && space.startedAt !== expectedStartedAt) return null;
     const created: SpaceMessage = {
       id: crypto.randomUUID(),
       channel: msg.channel,
@@ -932,11 +1027,42 @@ export async function addSpaceMessage(
       createdAt: new Date().toISOString(),
     };
     space.messages.push(created);
-    if (space.messages.length > SPACE_MAX_MESSAGES) {
-      space.messages = space.messages.slice(-SPACE_MAX_MESSAGES);
-    }
-    space.updatedAt = created.createdAt;
+    space.messages = capMessages(space.messages);
+    bump(space, created.createdAt);
     return created;
+  });
+}
+
+export async function addSpaceAiExchange(
+  code: string,
+  userMsg: Omit<SpaceMessage, "id" | "createdAt">,
+  assistantMsg: Omit<SpaceMessage, "id" | "createdAt">,
+  expectedProblemKey?: string,
+  expectedStartedAt?: string | null
+): Promise<{ userMessage: SpaceMessage; assistantMessage: SpaceMessage } | null> {
+  const normalized = code.trim().toUpperCase();
+  return mutateSpaces((store) => {
+    const space = store.spaces.find((s) => s.code === normalized);
+    if (!space || !space.members.some((m) => m.userId === userMsg.userId)) return null;
+    if (expectedProblemKey && space.problem?.key !== expectedProblemKey) return null;
+    if (expectedStartedAt !== undefined && space.startedAt !== expectedStartedAt) return null;
+    const now = new Date().toISOString();
+    const userMessage: SpaceMessage = {
+      id: crypto.randomUUID(),
+      ...userMsg,
+      content: userMsg.content.slice(0, 4000),
+      createdAt: now,
+    };
+    const assistantMessage: SpaceMessage = {
+      id: crypto.randomUUID(),
+      ...assistantMsg,
+      content: assistantMsg.content.slice(0, 4000),
+      createdAt: now,
+    };
+    space.messages.push(userMessage, assistantMessage);
+    space.messages = capMessages(space.messages);
+    bump(space, now);
+    return { userMessage, assistantMessage };
   });
 }
 
@@ -947,7 +1073,9 @@ export async function addSpaceReaction(
   const normalized = code.trim().toUpperCase();
   return mutateSpaces((store) => {
     const space = store.spaces.find((s) => s.code === normalized);
-    if (!space) return null;
+    if (!space || !space.members.some((m) => m.userId === reaction.userId)) return null;
+    const endsMs = getSpaceEndsMs(space);
+    if (!space.startedAt || !endsMs || Date.now() >= endsMs) return null;
     if (!Array.isArray(space.reactions)) {
       space.reactions = [];
     }
@@ -962,7 +1090,7 @@ export async function addSpaceReaction(
     if (space.reactions.length > SPACE_MAX_REACTIONS) {
       space.reactions = space.reactions.slice(-SPACE_MAX_REACTIONS);
     }
-    space.updatedAt = created.createdAt;
+    bump(space, created.createdAt);
     return created;
   });
 }

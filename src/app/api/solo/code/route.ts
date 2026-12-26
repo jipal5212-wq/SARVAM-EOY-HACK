@@ -5,6 +5,7 @@ import { saveSoloCode } from "@/lib/solo";
 
 const schema = z.object({
   code: z.string().max(60000),
+  problemKey: z.string().max(20).optional(),
 });
 
 export async function PUT(req: NextRequest) {
@@ -15,14 +16,12 @@ export async function PUT(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
-
   const parsed = schema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Invalid code payload." }, { status: 400 });
+    return NextResponse.json({ error: "Code exceeds maximum size." }, { status: 400 });
   }
-
-  await saveSoloCode(guestId, parsed.data.code);
+  await saveSoloCode(guestId, parsed.data.code, parsed.data.problemKey);
   const res = NextResponse.json({ ok: true });
-  if (isNew) attachGuestCookie(res, guestId);
+  if (isNew) attachGuestCookie(res, guestId, req);
   return res;
 }
