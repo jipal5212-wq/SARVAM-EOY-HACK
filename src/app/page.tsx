@@ -64,13 +64,13 @@ export default function HomePage() {
         <div className="grid items-center gap-10 lg:grid-cols-12">
           <div className="lg:col-span-5">
             <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--text-muted)]">
-              Focused Codeforces practice
+              Codeforces · Solo or with friends
             </p>
             <h1 className="mt-4 font-serif text-4xl font-medium leading-[1.06] tracking-[-0.025em] sm:text-5xl lg:text-[3.4rem]">
-              Read cleanly, solve in C++20, talk when stuck.
+              Solve Codeforces solo, or race your friends.
             </h1>
             <p className="mt-5 text-base leading-relaxed text-[var(--text-muted)]">
-              Enter a Codeforces ID and get the formatted statement, C++20 runner on GCC 14.1, and <strong className="font-medium text-[var(--text)]">Codi</strong>—your live voice tutor that scans your full code as you talk, flags bugs by line number, and walks through solutions out loud.
+              Enter a Codeforces ID to get the formatted statement beside a C++20 editor on GCC 14.1—on your own or in a live room of up to 5. When you get stuck, talk through your code with <strong className="font-medium text-[var(--text)]">Codi</strong> out loud.
             </p>
 
             <div className="mt-7 flex flex-wrap items-center gap-3">
@@ -78,8 +78,8 @@ export default function HomePage() {
                 href="/solo"
                 className="ed-btn-accent inline-flex items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-medium transition"
               >
-                <AudioLines className="h-4 w-4" />
-                Talk to Codi live
+                <Code2 className="h-4 w-4" />
+                Solve Solo
                 <ArrowRight className="h-4 w-4" />
               </Link>
               <Link
@@ -87,7 +87,8 @@ export default function HomePage() {
                 className="inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] px-5 py-3 text-sm font-medium text-[var(--text)] transition hover:bg-[var(--surface-subtle)]"
               >
                 <Users className="h-4 w-4 text-[var(--text-muted)]" />
-                Open a Space
+                Solve with friends
+                <ArrowRight className="h-4 w-4 text-[var(--text-muted)]" />
               </Link>
             </div>
 
@@ -97,12 +98,12 @@ export default function HomePage() {
                 Zero login
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <Mic className="h-3.5 w-3.5 text-[var(--accent)]" />
-                Live code-aware voice
-              </span>
-              <span className="inline-flex items-center gap-1.5">
                 <Clock className="h-3.5 w-3.5 text-[var(--warn)]" />
                 Rooms up to 5
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Mic className="h-3.5 w-3.5 text-[var(--accent)]" />
+                Live voice with Codi
               </span>
             </div>
           </div>
@@ -229,17 +230,61 @@ if (!same && !inv) {
           </div>
         </div>
 
-        <section className="mt-14 overflow-hidden rounded-2xl border border-[var(--accent)]/35 bg-[var(--surface)] p-7 sm:p-9">
+        <section className="mt-12 grid gap-5 md:grid-cols-2">
+          <Link
+            href="/solo"
+            className="ed-card group flex flex-col justify-between rounded-2xl p-7 transition hover:border-[var(--border-strong)]"
+          >
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--accent-soft)] text-[var(--accent)]">
+                  <Code2 className="h-5 w-5" />
+                </span>
+                <span className="font-mono text-[11px] text-[var(--text-soft)]">1 player</span>
+              </div>
+              <h2 className="mt-5 font-serif text-2xl font-medium tracking-tight">Solve Solo</h2>
+              <p className="mt-2 text-sm leading-relaxed text-[var(--text-muted)]">
+                Load a problem by ID, read the formatted statement beside a warm C++20 editor, run samples on GCC 14.1, and reveal hints or talk with Codi whenever you want.
+              </p>
+            </div>
+            <span className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-[var(--accent)] group-hover:underline">
+              Launch Solo <ArrowRight className="h-4 w-4" />
+            </span>
+          </Link>
+
+          <Link
+            href="/spaces"
+            className="ed-card group flex flex-col justify-between rounded-2xl p-7 transition hover:border-[var(--border-strong)]"
+          >
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text)]">
+                  <Users className="h-5 w-5" />
+                </span>
+                <span className="font-mono text-[11px] text-[var(--text-soft)]">Up to 5</span>
+              </div>
+              <h2 className="mt-5 font-serif text-2xl font-medium tracking-tight">Solve with friends</h2>
+              <p className="mt-2 text-sm leading-relaxed text-[var(--text-muted)]">
+                Create a temporary room and share the 6-character ID. The host sets the timer and starts everyone together; quick reactions keep the room lively, and code unlocks read-only at the buzzer.
+              </p>
+            </div>
+            <span className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-[var(--text)] group-hover:underline">
+              Create or join Space <ArrowRight className="h-4 w-4" />
+            </span>
+          </Link>
+        </section>
+
+        <section className="mt-10 overflow-hidden rounded-2xl border border-[var(--accent)]/35 bg-[var(--surface)] p-7 sm:p-9">
           <div className="grid items-center gap-8 md:grid-cols-12">
             <div className="md:col-span-8">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] px-3 py-1 font-mono text-[11px] font-medium uppercase tracking-[0.1em] text-[var(--accent)]">
-                <AudioLines className="h-3 w-3" /> Main feature · Live Voice
+                <AudioLines className="h-3 w-3" /> Voice companion · Powered by Sarvam AI
               </span>
               <h2 className="mt-4 font-serif text-3xl font-medium tracking-tight sm:text-4xl">
                 Meet Codi. Talk through your code out loud.
               </h2>
               <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[var(--text-muted)]">
-                Speak naturally while coding—no push-to-type needed. Powered by Silero VAD v5, Sarvam Saaras v4 STT, Sarvam-105B streaming LLM, and Bulbul v4 Flash voice, Codi reads your full numbered C++ file (up to 600 lines), latest test failures, and Vision-scanned screenshots, then replies in calm, professional English—and stays floating open while you browse Hints or Solution.
+                Inside Solo (and Spaces after unlock), speak naturally—no typing needed. Powered by Silero VAD v5, Sarvam Saaras v4 STT, Sarvam-105B streaming LLM, and Bulbul v4 Flash voice, Codi reads your full numbered C++ file (up to 600 lines), latest test failures, and Vision-scanned notes, replies in sharp, lightly witty English (or Hinglish / Hindi), and stays floating open while you browse Hints or Solution.
               </p>
               <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[var(--text-muted)]">
                 <span className="inline-flex items-center gap-1.5">
@@ -258,10 +303,10 @@ if (!same && !inv) {
               <div className="mt-6">
                 <Link
                   href="/solo"
-                  className="ed-btn-accent inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-medium transition"
+                  className="inline-flex items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-5 py-2.5 text-sm font-medium text-[var(--text)] transition hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)]"
                 >
-                  <Mic className="h-4 w-4" />
-                  Launch Solo &amp; talk to Codi
+                  <Mic className="h-4 w-4 text-[var(--accent)]" />
+                  Try Codi in Solo
                   <ArrowRight className="h-4 w-4" />
                 </Link>
               </div>
@@ -286,50 +331,6 @@ if (!same && !inv) {
               </p>
             </div>
           </div>
-        </section>
-
-        <section className="mt-10 grid gap-5 md:grid-cols-2">
-          <Link
-            href="/solo"
-            className="ed-card group flex flex-col justify-between rounded-2xl p-7 transition hover:border-[var(--border-strong)]"
-          >
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--accent-soft)] text-[var(--accent)]">
-                  <Code2 className="h-5 w-5" />
-                </span>
-                <span className="font-mono text-[11px] text-[var(--text-soft)]">1 player</span>
-              </div>
-              <h2 className="mt-5 font-serif text-2xl font-medium tracking-tight">Solve Solo</h2>
-              <p className="mt-2 text-sm leading-relaxed text-[var(--text-muted)]">
-                Load a problem by ID, read the formatted statement beside a warm C++20 editor, run samples on GCC 14.1, and reveal hints or open live voice whenever you want.
-              </p>
-            </div>
-            <span className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-[var(--accent)] group-hover:underline">
-              Launch Solo <ArrowRight className="h-4 w-4" />
-            </span>
-          </Link>
-
-          <Link
-            href="/spaces"
-            className="ed-card group flex flex-col justify-between rounded-2xl p-7 transition hover:border-[var(--border-strong)]"
-          >
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text)]">
-                  <Users className="h-5 w-5" />
-                </span>
-                <span className="font-mono text-[11px] text-[var(--text-soft)]">Up to 5</span>
-              </div>
-              <h2 className="mt-5 font-serif text-2xl font-medium tracking-tight">Spaces</h2>
-              <p className="mt-2 text-sm leading-relaxed text-[var(--text-muted)]">
-                Create a temporary room and share the 6-character ID. The host sets the timer and starts everyone together; quick reactions keep the room lively, and code unlocks read-only at the buzzer.
-              </p>
-            </div>
-            <span className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-[var(--text)] group-hover:underline">
-              Create or join Space <ArrowRight className="h-4 w-4" />
-            </span>
-          </Link>
         </section>
 
         <section className="mt-14 border-t border-[var(--border)] pt-10">
