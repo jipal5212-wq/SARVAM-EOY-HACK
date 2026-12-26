@@ -484,7 +484,7 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
             {activeMessages.length === 0 ? (
               <p className="py-5 text-center text-xs text-[var(--text-muted)]">
                 {discussMode === "ai"
-                  ? "Click Voice to talk live with Sarvam Tutor, or type below."
+                  ? "Click Voice to talk live with Codi, or type below."
                   : "Share your approach with everyone in this space."}
               </p>
             ) : (
@@ -531,7 +531,7 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
             {sending && discussMode === "ai" && (
               <div className="flex items-center gap-2 py-2.5 text-xs text-[var(--text-muted)]">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                Sarvam Tutor is thinking…
+                Codi is thinking…
               </div>
             )}
           </div>
@@ -567,7 +567,7 @@ export function SpaceHelpDrawer({ space, currentCode, onSpaceRefresh }: SpaceHel
               type="text"
               value={draftMsg}
               onChange={(e) => setDraftMsg(e.target.value)}
-              aria-label={discussMode === "ai" ? "Message Sarvam Tutor" : "Message room"}
+              aria-label={discussMode === "ai" ? "Message Codi" : "Message room"}
               placeholder={
                 discussMode === "ai" ? "Talk through your approach…" : "Message your space…"
               }

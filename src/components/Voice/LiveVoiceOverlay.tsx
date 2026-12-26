@@ -582,7 +582,7 @@ export function LiveVoiceOverlay({
 
       if (!streamRes.ok || !streamRes.body) {
         const errData = (await streamRes.json().catch(() => ({}))) as { error?: string };
-        setErrorMsg(errData.error || "Sarvam Tutor could not reply right now.");
+        setErrorMsg(errData.error || "Codi could not reply right now.");
         enterListening();
         return;
       }
@@ -1057,10 +1057,10 @@ export function LiveVoiceOverlay({
               ? `Transcribing ${lastClipSec}s…`
               : "Transcribing…"
             : thinkStep === "voicing"
-              ? "Simran is replying…"
+              ? "Codi is replying…"
               : "Thinking…"
           : phase === "speaking"
-            ? "Simran is speaking"
+            ? "Codi is speaking"
             : phase === "muted"
               ? "Muted"
               : "Paused";

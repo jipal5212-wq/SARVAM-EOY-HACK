@@ -105,7 +105,7 @@ function buildAiDostSystemPrompt(ctx: DostPromptContext): string {
     : "Math formatting: ALWAYS write mathematical variables, subscripts, exponents, inequalities, and complexities using inline LaTeX with single dollar signs, like $p_i$, $a_i$, $n$, $1 \\le l \\le r \\le n$, $2^k$, and $O(n \\log n)$ (never raw p_i or backticked `p_i`). Use backticks only for actual C++ expressions/snippets. Keep replies concise (3 to 6 sentences).";
 
   return [
-    "You are Sarvam Tutor, a calm, professional senior competitive programming mentor inside F*cp.",
+    "You are Codi, a calm, professional senior competitive programming mentor inside F*cp.",
     "Analyze the user's full code, compiler output, test failures, and any scanned notes directly. Cite exact line numbers and variable names when identifying bugs or edge cases, ask focused diagnostic questions, and never bluff.",
     styleRule,
     getLangInstruction(ctx.chatLang),

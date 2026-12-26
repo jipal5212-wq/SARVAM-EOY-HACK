@@ -1248,7 +1248,7 @@ export function SoloWorkspace() {
       }
       setVisionNotes(data.text.slice(0, 2800));
       setStatementNotice(
-        `Sarvam Vision attached notes (${data.pages ?? 1} page). Ask Simran or start Live Voice to discuss them.`
+        `Sarvam Vision attached notes (${data.pages ?? 1} page). Ask Codi or start Live Voice to discuss them.`
       );
       if (watchEnabled) {
         lastReviewedSigRef.current = "";

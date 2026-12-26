@@ -483,7 +483,7 @@ export function SoloAiPanel({
               aria-pressed={watchEnabled}
               title={
                 watchEnabled
-                  ? "Live code watch on — Simran reviews your code as you pause"
+                  ? "Live code watch on — Codi reviews your code as you pause"
                   : "Turn on live code watch"
               }
               className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium transition ${
@@ -590,7 +590,7 @@ export function SoloAiPanel({
                 <span>
                   {solo.editorialStatus === "preparing"
                     ? "Preparing editorial breakdown…"
-                    : "Editorial notes unavailable right now. You can still discuss the problem with Simran."}
+                    : "Editorial notes unavailable right now. You can still discuss the problem with Codi."}
                 </span>
                 {solo.editorialStatus === "error" && (
                   <button
@@ -843,7 +843,7 @@ export function SoloAiPanel({
                       }
                     >
                       {msg.role === "assistant"
-                        ? "Sarvam Tutor"
+                        ? "Codi"
                         : `You${msg.source === "voice" ? " · voice" : ""}`}
                     </span>
                     {msg.role === "assistant" && (
@@ -876,7 +876,7 @@ export function SoloAiPanel({
             {sending && (
               <div className="flex items-center gap-2 py-2.5 text-xs text-[var(--text-muted)]">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                Sarvam Tutor is thinking…
+                Codi is thinking…
               </div>
             )}
           </div>
@@ -958,7 +958,7 @@ export function SoloAiPanel({
               type="text"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              aria-label="Message Sarvam Tutor"
+              aria-label="Message Codi"
               placeholder="Explain your approach or ask where it fails…"
               className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1.5 text-sm text-[var(--text)] placeholder:text-[var(--text-soft)]"
             />

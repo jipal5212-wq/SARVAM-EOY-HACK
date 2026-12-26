@@ -286,7 +286,7 @@ export async function POST(req: NextRequest) {
 
         const finalReply = fullText.trim();
         if (!finalReply) {
-          send({ type: "error", error: "Sarvam Tutor returned an empty reply." });
+          send({ type: "error", error: "Codi returned an empty reply." });
           controller.close();
           return;
         }
@@ -324,7 +324,7 @@ export async function POST(req: NextRequest) {
             {
               channel: "ai",
               userId: persistKind.actorId,
-              authorHandle: "Sarvam Tutor",
+              authorHandle: "Codi",
               role: "assistant",
               lang: d.chatLang,
               source: "voice",

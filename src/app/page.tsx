@@ -4,12 +4,14 @@ import { useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
+  AudioLines,
   CheckCircle2,
   Clock,
   Code2,
   Lightbulb,
   Mic,
   Moon,
+  ScanText,
   Sun,
   Users,
 } from "lucide-react";
@@ -68,7 +70,7 @@ export default function HomePage() {
               Read cleanly, solve in C++20, talk when stuck.
             </h1>
             <p className="mt-5 text-base leading-relaxed text-[var(--text-muted)]">
-              Enter a Codeforces ID and get the formatted statement, sample runner on GCC 14.1, timed hints, and voice review in Hinglish, Hindi, or English—no signup wall.
+              Enter a Codeforces ID and get the formatted statement, C++20 runner on GCC 14.1, and <strong className="font-medium text-[var(--text)]">Codi</strong>—your live voice tutor that scans your full code as you talk, flags bugs by line number, and walks through solutions out loud.
             </p>
 
             <div className="mt-7 flex flex-wrap items-center gap-3">
@@ -76,7 +78,8 @@ export default function HomePage() {
                 href="/solo"
                 className="ed-btn-accent inline-flex items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-medium transition"
               >
-                Start solving solo
+                <AudioLines className="h-4 w-4" />
+                Talk to Codi live
                 <ArrowRight className="h-4 w-4" />
               </Link>
               <Link
@@ -94,12 +97,12 @@ export default function HomePage() {
                 Zero login
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <Clock className="h-3.5 w-3.5 text-[var(--warn)]" />
-                Synced rooms up to 5
+                <Mic className="h-3.5 w-3.5 text-[var(--accent)]" />
+                Live code-aware voice
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <Mic className="h-3.5 w-3.5 text-[var(--accent)]" />
-                Duplex Sarvam voice
+                <Clock className="h-3.5 w-3.5 text-[var(--warn)]" />
+                Rooms up to 5
               </span>
             </div>
           </div>
@@ -197,7 +200,7 @@ if (!same && !inv) {
                           <Mic className="h-3 w-3" />
                         </span>
                         <p className="min-w-0 truncate text-[11px] text-[var(--text-muted)]">
-                          <span className="font-medium text-[var(--text)]">Sarvam Tutor:</span>{" "}
+                          <span className="font-medium text-[var(--text)]">Codi:</span>{" "}
                           Notice what happens to <span className="italic font-serif">a[i] == b[i]</span> after each flip?
                         </p>
                       </div>
@@ -226,7 +229,66 @@ if (!same && !inv) {
           </div>
         </div>
 
-        <section className="mt-16 grid gap-5 md:grid-cols-2">
+        <section className="mt-14 overflow-hidden rounded-2xl border border-[var(--accent)]/35 bg-[var(--surface)] p-7 sm:p-9">
+          <div className="grid items-center gap-8 md:grid-cols-12">
+            <div className="md:col-span-8">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] px-3 py-1 font-mono text-[11px] font-medium uppercase tracking-[0.1em] text-[var(--accent)]">
+                <AudioLines className="h-3 w-3" /> Main feature · Live Voice
+              </span>
+              <h2 className="mt-4 font-serif text-3xl font-medium tracking-tight sm:text-4xl">
+                Meet Codi. Talk through your code out loud.
+              </h2>
+              <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[var(--text-muted)]">
+                Speak naturally while coding—no push-to-type needed. Powered by Silero VAD v5, Sarvam Saaras v4 STT, Sarvam-105B streaming LLM, and Bulbul v4 Flash voice, Codi reads your full numbered C++ file (up to 600 lines), latest test failures, and Vision-scanned screenshots, then replies in calm, professional English—and stays floating open while you browse Hints or Solution.
+              </p>
+              <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[var(--text-muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <Mic className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  Hands-free Silero VAD
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Code2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  Full live code scan
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <ScanText className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  Sarvam Vision OCR notes
+                </span>
+              </div>
+              <div className="mt-6">
+                <Link
+                  href="/solo"
+                  className="ed-btn-accent inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-medium transition"
+                >
+                  <Mic className="h-4 w-4" />
+                  Launch Solo &amp; talk to Codi
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
+              </div>
+            </div>
+            <div className="flex flex-col items-center justify-center md:col-span-4">
+              <div className="flex h-36 w-36 items-center justify-center rounded-full bg-[var(--accent-soft)]">
+                <div className="flex h-24 w-24 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] shadow-md">
+                  <AudioLines className="h-10 w-10" />
+                </div>
+              </div>
+              <div className="mt-4 flex items-center gap-1" aria-hidden="true">
+                {[8, 16, 22, 14, 10, 18, 12].map((h, i) => (
+                  <span
+                    key={i}
+                    className="w-1 rounded-full bg-[var(--accent)]/75"
+                    style={{ height: `${h}px` }}
+                  />
+                ))}
+              </div>
+              <p className="mt-3 font-mono text-[11px] text-[var(--text-muted)]">
+                Codi · Live on /solo
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section className="mt-10 grid gap-5 md:grid-cols-2">
           <Link
             href="/solo"
             className="ed-card group flex flex-col justify-between rounded-2xl p-7 transition hover:border-[var(--border-strong)]"
