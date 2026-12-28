@@ -36,7 +36,7 @@ export interface StructuredCfStatement {
   outputFormat: string;
   examples: Array<{ input: string; output: string }>;
   note: string;
-  source: "hf_dataset";
+  source: "hf_dataset" | "sarvam_web";
 }
 
 export interface SoloProblemView {

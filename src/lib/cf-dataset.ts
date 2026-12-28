@@ -17,7 +17,7 @@ export interface StructuredCfStatement {
   outputFormat: string;
   examples: Array<{ input: string; output: string }>;
   note: string;
-  source: "hf_dataset";
+  source: "hf_dataset" | "sarvam_web";
 }
 
 export interface CfDatasetLookupResult {
@@ -323,15 +323,12 @@ async function raceQueries(
   });
 }
 
-export async function fetchCfStatementFromDataset(
+export async function getCachedCfStatement(
   contestId: number,
-  index: string,
-  titleHint?: string | Promise<string | null>
+  index: string
 ): Promise<CfDatasetLookupResult | null> {
   await ensureDiskCache();
-  const upperIndex = index.trim().toUpperCase();
-  const datasetId = `${contestId}/${upperIndex}`;
-  const cacheKey = `${contestId}${upperIndex}`;
+  const cacheKey = `${contestId}${index.trim().toUpperCase()}`;
 
   const memHit = memCache.get(cacheKey);
   if (memHit) {
@@ -344,9 +341,40 @@ export async function fetchCfStatementFromDataset(
     );
     if (kvHit?.statement) {
       memCache.set(cacheKey, kvHit);
+      if (memCache.size > MAX_CACHE_ENTRIES) {
+        const firstKey = memCache.keys().next().value;
+        if (firstKey) memCache.delete(firstKey);
+      }
       persistDiskCache();
       return kvHit;
     }
+  }
+
+  return null;
+}
+
+export async function saveCachedCfStatement(
+  contestId: number,
+  index: string,
+  result: CfDatasetLookupResult
+): Promise<void> {
+  await ensureDiskCache();
+  const cacheKey = `${contestId}${index.trim().toUpperCase()}`;
+  await storeCached(cacheKey, result);
+}
+
+export async function fetchCfStatementFromDataset(
+  contestId: number,
+  index: string,
+  titleHint?: string | Promise<string | null>
+): Promise<CfDatasetLookupResult | null> {
+  const upperIndex = index.trim().toUpperCase();
+  const datasetId = `${contestId}/${upperIndex}`;
+  const cacheKey = `${contestId}${upperIndex}`;
+
+  const cached = await getCachedCfStatement(contestId, upperIndex);
+  if (cached) {
+    return cached;
   }
 
   const missedAt = missCache.get(cacheKey);

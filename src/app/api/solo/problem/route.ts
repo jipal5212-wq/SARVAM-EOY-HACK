@@ -4,6 +4,7 @@ import { fetchCfStatementFromDataset } from "@/lib/cf-dataset";
 import { buildProblemUrl, lookupProblemById } from "@/lib/codeforces";
 import { attachGuestCookie, getClientIp, resolveGuestSession } from "@/lib/guest";
 import { checkDualRateLimit } from "@/lib/rate-limit";
+import { fetchCfStatementWithSarvamWeb } from "@/lib/sarvam-statement-search";
 import { setSoloProblem, toSoloView } from "@/lib/solo";
 import { parseProblemInput } from "@/lib/spaces";
 
@@ -57,7 +58,7 @@ export async function POST(req: NextRequest) {
   ]);
 
   let problem = cfRes.status === "fulfilled" ? cfRes.value : null;
-  const dataset = dsRes.status === "fulfilled" ? dsRes.value : null;
+  let dataset = dsRes.status === "fulfilled" ? dsRes.value : null;
 
   if (!problem && dataset) {
     problem = {
@@ -82,6 +83,16 @@ export async function POST(req: NextRequest) {
       { error: `Problem ${id.key} was not found on Codeforces.` },
       { status: 404 }
     );
+  }
+
+  if (problem && !dataset) {
+    dataset = await fetchCfStatementWithSarvamWeb({
+      contestId: problem.contestId,
+      index: problem.index,
+      key: problem.key,
+      name: problem.name,
+      url: problem.url,
+    }).catch(() => null);
   }
 
   const session = await setSoloProblem(guestId, problem, dataset);

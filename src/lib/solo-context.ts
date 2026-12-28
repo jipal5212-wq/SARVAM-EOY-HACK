@@ -42,7 +42,7 @@ export const soloProblemContextSchema = z.object({
         .array(z.object({ input: z.string().max(20000), output: z.string().max(20000) }))
         .max(10),
       note: z.string().max(8000),
-      source: z.literal("hf_dataset"),
+      source: z.enum(["hf_dataset", "sarvam_web"]),
     })
     .nullable()
     .optional(),

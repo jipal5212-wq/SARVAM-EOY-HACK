@@ -4,6 +4,7 @@ import { fetchCfStatementFromDataset } from "@/lib/cf-dataset";
 import { buildProblemUrl, lookupProblemById } from "@/lib/codeforces";
 import { attachGuestCookie, getClientIp, resolveSpaceActor } from "@/lib/guest";
 import { checkDualRateLimit } from "@/lib/rate-limit";
+import { fetchCfStatementWithSarvamWeb } from "@/lib/sarvam-statement-search";
 import { runSpaceEditorialAgent } from "@/lib/space-editorial";
 import { getSpaceByCode, parseProblemInput, setSpaceProblem, toSpaceView } from "@/lib/spaces";
 
@@ -72,7 +73,7 @@ export async function POST(
   ]);
 
   let problem = cfRes.status === "fulfilled" ? cfRes.value : null;
-  const dataset = dsRes.status === "fulfilled" ? dsRes.value : null;
+  let dataset = dsRes.status === "fulfilled" ? dsRes.value : null;
 
   if (!problem && dataset) {
     problem = {
@@ -97,6 +98,16 @@ export async function POST(
       { error: `Problem ${id.key} was not found on Codeforces.` },
       { status: 404 }
     );
+  }
+
+  if (problem && !dataset) {
+    dataset = await fetchCfStatementWithSarvamWeb({
+      contestId: problem.contestId,
+      index: problem.index,
+      key: problem.key,
+      name: problem.name,
+      url: problem.url,
+    }).catch(() => null);
   }
 
   const updated = await setSpaceProblem(existing.code, actorId, problem, dataset);

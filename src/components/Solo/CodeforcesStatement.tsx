@@ -187,6 +187,7 @@ export function CodeforcesStatement({
 
   const usingPasted = pastedStatement.trim().length > 0;
   const parsedPasted = usingPasted ? parseCodeforcesStatement(pastedStatement) : null;
+  const showWebSourceBadge = !usingPasted && structuredStatement?.source === "sarvam_web";
 
   const hasContent = usingPasted || Boolean(structuredStatement);
   const displayTimeLimit = usingPasted
@@ -493,30 +494,39 @@ export function CodeforcesStatement({
             </div>
           )}
 
-          {editorialStatus !== "idle" && (
+          {(editorialStatus !== "idle" || showWebSourceBadge) && (
             <div className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3 font-sans text-[11px] text-[var(--text-muted)]">
-              <span>
-                {editorialStatus === "ready"
-                  ? editorialSource === "web_search"
-                    ? "Tutor notes ready (grounded via web editorial)"
-                    : editorialSource === "dataset"
-                      ? "Tutor notes ready (grounded in official editorial)"
-                      : editorialHasStatement
-                        ? "Tutor notes ready"
-                        : "Draft tutor notes ready"
-                  : editorialStatus === "preparing"
-                    ? "Preparing tutor notes in background…"
-                    : "Tutor notes unavailable"}
-              </span>
-              {editorialStatus === "error" && (
-                <button
-                  type="button"
-                  onClick={onRetryNotes}
-                  className="font-medium text-[var(--accent)] hover:underline"
-                >
-                  Retry
-                </button>
+              {editorialStatus !== "idle" && (
+                <span>
+                  {editorialStatus === "ready"
+                    ? editorialSource === "web_search"
+                      ? "Tutor notes ready (grounded via web editorial)"
+                      : editorialSource === "dataset"
+                        ? "Tutor notes ready (grounded in official editorial)"
+                        : editorialHasStatement
+                          ? "Tutor notes ready"
+                          : "Draft tutor notes ready"
+                    : editorialStatus === "preparing"
+                      ? "Preparing tutor notes in background…"
+                      : "Tutor notes unavailable"}
+                </span>
               )}
+              <div className="flex flex-wrap items-center gap-2">
+                {showWebSourceBadge && (
+                  <span className="rounded border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                    {editorialStatus !== "idle" ? "Fetched via Sarvam Web" : "Fetched via Web"}
+                  </span>
+                )}
+                {editorialStatus === "error" && (
+                  <button
+                    type="button"
+                    onClick={onRetryNotes}
+                    className="font-medium text-[var(--accent)] hover:underline"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>

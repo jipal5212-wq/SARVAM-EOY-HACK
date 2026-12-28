@@ -5,6 +5,7 @@ import { fetchCfStatementFromDataset, type StructuredCfStatement } from "./cf-da
 import { buildProblemUrl, lookupProblemById } from "./codeforces";
 import { getDataDir } from "./data-dir";
 import { isKvConfigured, kvDel, kvGetJson, kvSAdd, kvSetJson, kvSMembers, kvSRem } from "./kv-store";
+import { fetchCfStatementWithSarvamWeb } from "./sarvam-statement-search";
 import { DEFAULT_CPP_TEMPLATE, parseProblemInput, type SpaceTestCase } from "./spaces";
 import type { CfProblem } from "./types";
 
@@ -546,7 +547,7 @@ export async function resolveContestProblemInput(raw: string): Promise<ContestPr
   ]);
 
   let cfProblem: CfProblem | null = cfRes.status === "fulfilled" ? cfRes.value : null;
-  const dataset = dsRes.status === "fulfilled" ? dsRes.value : null;
+  let dataset = dsRes.status === "fulfilled" ? dsRes.value : null;
 
   if (!cfProblem && dataset) {
     cfProblem = {
@@ -566,6 +567,16 @@ export async function resolveContestProblemInput(raw: string): Promise<ContestPr
       throw new Error(`Could not verify ${parsed.key} on Codeforces: ${detail}`);
     }
     throw new Error(`Problem ${parsed.key} was not found on Codeforces.`);
+  }
+
+  if (cfProblem && !dataset) {
+    dataset = await fetchCfStatementWithSarvamWeb({
+      contestId: cfProblem.contestId,
+      index: cfProblem.index,
+      key: cfProblem.key,
+      name: cfProblem.name,
+      url: cfProblem.url || buildProblemUrl(cfProblem.contestId, cfProblem.index),
+    }).catch(() => null);
   }
 
   const structuredStatement: StructuredCfStatement | null = dataset?.statement ?? null;
