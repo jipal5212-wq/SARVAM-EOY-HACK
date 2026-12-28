@@ -1332,6 +1332,12 @@ export function SoloWorkspace() {
             >
               Spaces
             </Link>
+            <Link
+              href="/contests"
+              className="text-xs text-[var(--text-muted)] transition hover:text-[var(--text)]"
+            >
+              Contests
+            </Link>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1771,35 +1777,35 @@ export function SoloWorkspace() {
                 mobileTab === "dock" ? "hidden lg:flex" : "flex"
               }`}
             >
-              <div className="flex h-10 shrink-0 items-center justify-between gap-2 overflow-x-auto overflow-y-hidden border-b border-[var(--border)] bg-[var(--surface-subtle)] px-3 whitespace-nowrap">
-                <div className="flex shrink-0 items-center gap-2">
-                  <span className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 font-mono text-xs font-medium">
+              <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1">
+                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+                  <span className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 font-mono text-xs font-medium">
                     solution.cpp
                   </span>
-                  <span className="hidden font-mono text-[11px] text-[var(--text-muted)] xl:inline">
+                  <span className="hidden font-mono text-[11px] text-[var(--text-muted)] 2xl:inline">
                     C++20 · GCC 14.1
                   </span>
-                  <span
-                    role="status"
-                    className={`inline-block w-20 shrink-0 font-mono text-[11px] ${
-                      saveState === "error" ? "text-[var(--danger)]" : "text-[var(--text-soft)]"
-                    }`}
-                  >
-                    {saveState === "saving"
-                      ? "Saving…"
-                      : saveState === "saved"
-                        ? "Saved"
-                        : saveState === "error"
-                          ? "Save failed"
-                          : ""}
-                  </span>
+                  {saveState !== "idle" && (
+                    <span
+                      role="status"
+                      className={`shrink-0 font-mono text-[11px] ${
+                        saveState === "error" ? "text-[var(--danger)]" : "text-[var(--text-soft)]"
+                      }`}
+                    >
+                      {saveState === "saving"
+                        ? "Saving…"
+                        : saveState === "saved"
+                          ? "Saved"
+                          : "Save failed"}
+                    </span>
+                  )}
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                   <button
                     type="button"
                     disabled={running}
                     onClick={() => void handleRunTests()}
-                    className="ed-btn-accent inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium disabled:opacity-60"
+                    className="ed-btn-accent inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium disabled:opacity-60"
                     title="Run all tests (Ctrl/Cmd+Enter)"
                   >
                     {running ? (
@@ -1808,7 +1814,7 @@ export function SoloWorkspace() {
                       <Play className="h-3 w-3" />
                     )}
                     <span>{running ? "Running…" : "Run"}</span>
-                    <kbd className="ed-kbd ml-0.5 hidden bg-black/15 text-current sm:inline">
+                    <kbd className="ed-kbd ml-0.5 hidden bg-black/15 text-current 2xl:inline">
                       ⌘/Ctrl+↵
                     </kbd>
                   </button>

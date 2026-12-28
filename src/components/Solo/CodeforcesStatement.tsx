@@ -136,6 +136,7 @@ interface CodeforcesStatementProps {
   url: string;
   tags: string[];
   tagsVisible: boolean;
+  hiddenTagsLabel?: string;
   pastedStatement: string;
   structuredStatement: StructuredCfStatement | null;
   editorialStatus: "idle" | "preparing" | "ready" | "error";
@@ -159,6 +160,7 @@ export function CodeforcesStatement({
   url,
   tags,
   tagsVisible,
+  hiddenTagsLabel = "Tags hidden until 20:00",
   pastedStatement,
   structuredStatement,
   editorialStatus,
@@ -247,7 +249,7 @@ export function CodeforcesStatement({
               {showTags ? "Hide tags" : `Show tags (${tags.length})`}
             </button>
           ) : (
-            <span className="font-mono text-[var(--text-soft)]">Tags hidden until 20:00</span>
+            <span className="font-mono text-[var(--text-soft)]">{hiddenTagsLabel}</span>
           )}
         </div>
 

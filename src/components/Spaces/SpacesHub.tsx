@@ -168,6 +168,9 @@ export function SpacesHub() {
               <Link href="/spaces" className="font-medium text-[var(--text)]">
                 Spaces
               </Link>
+              <Link href="/contests" className="hover:text-[var(--text)]">
+                Contests
+              </Link>
             </nav>
           </div>
           <button
