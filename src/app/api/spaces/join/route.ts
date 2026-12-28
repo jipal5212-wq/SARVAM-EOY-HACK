@@ -5,7 +5,7 @@ import { joinSpace, toSpaceView } from "@/lib/spaces";
 
 const joinSchema = z.object({
   code: z.string().trim().min(4).max(12),
-  nickname: z.string().trim().min(1).max(24).optional(),
+  nickname: z.string().trim().min(1).max(24),
 });
 
 export async function POST(req: NextRequest) {
@@ -19,10 +19,13 @@ export async function POST(req: NextRequest) {
 
   const parsed = joinSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Enter a valid space ID." }, { status: 400 });
+    return NextResponse.json(
+      { error: "Enter a valid space ID and your temporary name." },
+      { status: 400 }
+    );
   }
 
-  const handle = parsed.data.nickname?.trim() || "Coder";
+  const handle = parsed.data.nickname.trim();
   const result = await joinSpace({
     code: parsed.data.code,
     userId: actorId,

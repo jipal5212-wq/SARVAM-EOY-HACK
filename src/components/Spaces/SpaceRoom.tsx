@@ -512,9 +512,14 @@ export function SpaceRoom({ code }: { code: string }) {
 
   const handleJoinHere = async (e: React.FormEvent) => {
     e.preventDefault();
+    const nick = joinNick.trim();
+    if (!nick) {
+      setActionError("Enter a temporary name to join this space.");
+      document.getElementById("join-here-nick")?.focus();
+      return;
+    }
     setJoiningHere(true);
     setActionError(null);
-    const nick = joinNick.trim() || "Coder";
     try {
       window.localStorage.setItem(NICK_KEY, nick);
     } catch {
@@ -1001,10 +1006,13 @@ export function SpaceRoom({ code }: { code: string }) {
             {joinMeta.spaceName ? `Join ${joinMeta.spaceName}` : "Join this space"}
           </h1>
           <p className="mt-1.5 text-sm text-[var(--text-muted)]">
-            Pick a display name so friends can recognize your test scores and code after the timer ends.
+            Pick a temporary name so friends can recognize your test scores and code after the timer ends.
           </p>
-          <label htmlFor="join-here-nick" className="sr-only">
-            Display name
+          <label htmlFor="join-here-nick" className="mt-4 flex items-center justify-between text-xs font-medium text-[var(--text-muted)]">
+            <span>Temporary name</span>
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--accent)]">
+              Required
+            </span>
           </label>
           <input
             id="join-here-nick"
@@ -1012,9 +1020,10 @@ export function SpaceRoom({ code }: { code: string }) {
             value={joinNick}
             onChange={(e) => setJoinNick(e.target.value)}
             maxLength={24}
+            required
             placeholder="Your name (e.g. Rohan)"
             autoFocus
-            className="mt-5 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3.5 py-2.5 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
+            className="mt-1.5 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3.5 py-2.5 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
           />
           {actionError && (
             <p

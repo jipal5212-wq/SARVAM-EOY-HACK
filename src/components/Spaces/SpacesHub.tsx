@@ -83,6 +83,12 @@ export function SpacesHub() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanNick = nickname.trim();
+    if (!cleanNick) {
+      setError("Enter a temporary name first.");
+      document.getElementById("spaces-display-name")?.focus();
+      return;
+    }
     const cleanName = roomName.trim();
     if (!cleanName) {
       setError("Enter a name for your space.");
@@ -96,7 +102,7 @@ export function SpacesHub() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: cleanName,
-          nickname: nickname.trim() || "Host",
+          nickname: cleanNick,
           durationMinutes,
         }),
       });
@@ -118,6 +124,12 @@ export function SpacesHub() {
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanNick = nickname.trim();
+    if (!cleanNick) {
+      setError("Enter a temporary name first.");
+      document.getElementById("spaces-display-name")?.focus();
+      return;
+    }
     const cleaned = extractSpaceCode(joinCode);
     if (!cleaned) {
       setError("Enter a space ID or paste an invite link.");
@@ -131,7 +143,7 @@ export function SpacesHub() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           code: cleaned,
-          nickname: nickname.trim() || "Coder",
+          nickname: cleanNick,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -200,9 +212,12 @@ export function SpacesHub() {
         <div className="mt-8 max-w-xs">
           <label
             htmlFor="spaces-display-name"
-            className="mb-1.5 block text-xs font-medium text-[var(--text-muted)]"
+            className="mb-1.5 flex items-center justify-between text-xs font-medium text-[var(--text-muted)]"
           >
-            Your display name
+            <span>Your temporary name</span>
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--accent)]">
+              Required
+            </span>
           </label>
           <input
             id="spaces-display-name"
@@ -210,9 +225,13 @@ export function SpacesHub() {
             value={nickname}
             onChange={(e) => persistNick(e.target.value)}
             maxLength={24}
+            required
             placeholder="e.g. Arjun or cf_handle"
             className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-sm text-[var(--text)] placeholder:text-[var(--text-soft)] outline-none focus:border-[var(--accent)]"
           />
+          <p className="mt-1.5 text-[11px] text-[var(--text-soft)]">
+            Used only inside this space — no account needed.
+          </p>
         </div>
 
         {!sharedStore && (

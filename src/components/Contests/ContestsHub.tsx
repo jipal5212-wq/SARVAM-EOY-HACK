@@ -167,6 +167,12 @@ export function ContestsHub() {
           )
         : durationMinutes;
 
+    const cleanHost = displayName.trim();
+    if (!cleanHost) {
+      setError("Enter a temporary name first.");
+      document.getElementById("contests-display-name")?.focus();
+      return;
+    }
     setCreating(true);
     setError(null);
     try {
@@ -175,7 +181,7 @@ export function ContestsHub() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: cleanName,
-          hostName: displayName.trim() || "Host",
+          hostName: cleanHost,
           durationMinutes: finalDuration,
           problemInputs: cleanedProblems.slice(0, MAX_CONTEST_PROBLEMS),
         }),
@@ -202,6 +208,12 @@ export function ContestsHub() {
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanDisplayName = displayName.trim();
+    if (!cleanDisplayName) {
+      setError("Enter a temporary name first.");
+      document.getElementById("contests-display-name")?.focus();
+      return;
+    }
     const cleaned = extractContestCode(joinCode);
     if (!cleaned) {
       setError("Enter a contest ID or paste an invite link.");
@@ -215,7 +227,7 @@ export function ContestsHub() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           code: cleaned,
-          displayName: displayName.trim() || "Contestant",
+          displayName: cleanDisplayName,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -286,9 +298,12 @@ export function ContestsHub() {
         <div className="mt-8 max-w-xs">
           <label
             htmlFor="contests-display-name"
-            className="mb-1.5 block text-xs font-medium text-[var(--text-muted)]"
+            className="mb-1.5 flex items-center justify-between text-xs font-medium text-[var(--text-muted)]"
           >
-            Your display name
+            <span>Your temporary name</span>
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--accent)]">
+              Required
+            </span>
           </label>
           <input
             id="contests-display-name"
@@ -296,9 +311,13 @@ export function ContestsHub() {
             value={displayName}
             onChange={(e) => persistDisplayName(e.target.value)}
             maxLength={24}
+            required
             placeholder="e.g. Meera or cf_handle"
             className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-sm text-[var(--text)] placeholder:text-[var(--text-soft)] outline-none focus:border-[var(--accent)]"
           />
+          <p className="mt-1.5 text-[11px] text-[var(--text-soft)]">
+            Shown on standings during this contest — erased when closed.
+          </p>
         </div>
 
         {!sharedStore && (

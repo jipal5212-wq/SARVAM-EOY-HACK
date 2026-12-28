@@ -578,9 +578,14 @@ export function ContestRoom({ code }: { code: string }) {
 
   const handleJoinInline = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanName = joinName.trim();
+    if (!cleanName) {
+      setActionError("Enter a temporary name to join this contest.");
+      document.getElementById("contest-join-inline-name")?.focus();
+      return;
+    }
     setJoining(true);
     setActionError(null);
-    const cleanName = joinName.trim() || "Contestant";
     try {
       window.localStorage.setItem(DISPLAY_NAME_STORAGE_KEY, cleanName);
     } catch {
@@ -1064,10 +1069,13 @@ export function ContestRoom({ code }: { code: string }) {
             {joinMeta.contestName ? `Join ${joinMeta.contestName}` : "Join this contest"}
           </h1>
           <p className="mt-1.5 text-sm text-[var(--text-muted)]">
-            Enter your display name to join the standings and synced contest clock.
+            Choose a temporary name to join the standings and synced contest clock.
           </p>
-          <label htmlFor="contest-join-inline-name" className="sr-only">
-            Display name
+          <label htmlFor="contest-join-inline-name" className="mt-4 flex items-center justify-between text-xs font-medium text-[var(--text-muted)]">
+            <span>Temporary name</span>
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--accent)]">
+              Required
+            </span>
           </label>
           <input
             id="contest-join-inline-name"
@@ -1075,9 +1083,10 @@ export function ContestRoom({ code }: { code: string }) {
             value={joinName}
             onChange={(e) => setJoinName(e.target.value)}
             maxLength={24}
-            placeholder="Your display name"
+            required
+            placeholder="Your temporary name"
             autoFocus
-            className="mt-5 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3.5 py-2.5 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
+            className="mt-1.5 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3.5 py-2.5 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
           />
           {actionError && (
             <p

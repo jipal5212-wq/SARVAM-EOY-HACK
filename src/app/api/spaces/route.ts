@@ -13,7 +13,7 @@ import {
 
 const createSchema = z.object({
   name: z.string().trim().min(1).max(60),
-  nickname: z.string().trim().min(1).max(24).optional(),
+  nickname: z.string().trim().min(1).max(24),
   durationMinutes: z
     .number()
     .int()
@@ -46,12 +46,12 @@ export async function POST(req: NextRequest) {
   const parsed = createSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "Enter a space name (1 to 60 characters)." },
+      { error: "Enter a temporary name and space name." },
       { status: 400 }
     );
   }
 
-  const handle = parsed.data.nickname?.trim() || "Host";
+  const handle = parsed.data.nickname.trim();
   const space = await createSpace({
     name: parsed.data.name,
     durationMinutes: parsed.data.durationMinutes ?? DEFAULT_SPACE_DURATION_MINUTES,
