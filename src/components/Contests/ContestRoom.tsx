@@ -457,14 +457,35 @@ export function ContestRoom({ code }: { code: string }) {
     []
   );
 
+  const clearLocalContestDrafts = useCallback(() => {
+    try {
+      const prefix = `fcp-contest-draft-${code}-`;
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith(prefix)) keysToRemove.push(k);
+      }
+      for (const k of keysToRemove) {
+        window.localStorage.removeItem(k);
+      }
+    } catch {
+      return;
+    }
+  }, [code]);
+
   const fetchContest = useCallback(
     async (force: boolean = false) => {
       if (erasedRef.current) return;
       try {
-        const query = !force && revRef.current !== null ? `?rev=${revRef.current}` : "";
+        const params = new URLSearchParams();
+        if (!force && revRef.current !== null) params.set("rev", String(revRef.current));
+        if (typeof document !== "undefined" && document.hidden) params.set("bg", "1");
+        const qs = params.toString();
+        const query = qs ? `?${qs}` : "";
         const res = await fetch(`/api/contests/${code}${query}`, { cache: "no-store" });
         if (res.status === 404) {
           erasedRef.current = true;
+          clearLocalContestDrafts();
           setErased(true);
           setNeedsJoin(false);
           setLoading(false);
@@ -512,7 +533,7 @@ export function ContestRoom({ code }: { code: string }) {
         setLoading(false);
       }
     },
-    [applyContestSnapshot, code]
+    [applyContestSnapshot, clearLocalContestDrafts, code]
   );
 
   useEffect(() => {
@@ -520,13 +541,14 @@ export function ContestRoom({ code }: { code: string }) {
   }, [fetchContest]);
 
   const hasContest = Boolean(contest);
+  const contestPhase = contest?.phase ?? null;
   useEffect(() => {
     if (!hasContest || needsJoin || erased) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const schedule = () => {
       if (!active || erasedRef.current) return;
-      const delay = document.hidden ? 15_000 : 3_000;
+      const delay = document.hidden ? 30_000 : contestPhase === "ended" ? 15_000 : 3_000;
       timer = setTimeout(async () => {
         try {
           await fetchContest(false);
@@ -548,7 +570,7 @@ export function ContestRoom({ code }: { code: string }) {
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [erased, fetchContest, hasContest, needsJoin]);
+  }, [contestPhase, erased, fetchContest, hasContest, needsJoin]);
 
   const syncedNowMs = nowTick + clockOffsetMs;
   const liveRemainingSeconds = useMemo(() => {
@@ -1776,9 +1798,14 @@ export function ContestRoom({ code }: { code: string }) {
 
         <div className="border-b border-[var(--success)]/30 bg-[var(--success-soft)] px-4 py-2.5">
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 text-xs text-[var(--success)]">
-            <span className="font-medium">
-              Contest ended — submitted code is now visible read-only to all contestants.
-            </span>
+            <div className="flex flex-col gap-0.5">
+              <span className="font-medium">
+                Contest ended — submitted code is now visible read-only to all contestants.
+              </span>
+              <span className="text-xs opacity-80">
+                Auto-erases 30m after host leaves or 2h after contest ends (even if kept open).
+              </span>
+            </div>
             {contest.isHost && renderConfirmEraseButton("Close & erase contest", true)}
           </div>
         </div>

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getContestByCode, toContestView } from "@/lib/contests";
+import { getContestByCode, toContestView, touchContestHostSeen } from "@/lib/contests";
 import { attachGuestCookie, getClientIp, resolveSpaceActor } from "@/lib/guest";
 import { checkDualRateLimit } from "@/lib/rate-limit";
 
@@ -25,7 +25,10 @@ export async function GET(
   }
 
   const { code } = await context.params;
-  const record = await getContestByCode(code);
+  const isBackground = req.nextUrl.searchParams.get("bg") === "1";
+  const record = isBackground
+    ? await getContestByCode(code)
+    : await touchContestHostSeen(code, actorId);
   if (!record) {
     return withHeaders(
       NextResponse.json({ error: "Contest closed or expired." }, { status: 404 }),

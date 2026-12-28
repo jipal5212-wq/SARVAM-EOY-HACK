@@ -17,7 +17,9 @@ export const MIN_CONTEST_DURATION_MINUTES = 10;
 export const MAX_CONTEST_DURATION_MINUTES = 300;
 export const CONTEST_LABELS = ["A", "B", "C", "D", "E", "F"] as const;
 export const CONTEST_IDLE_TTL_MS = 6 * 60 * 60_000;
-export const CONTEST_POST_END_TTL_MS = 4 * 60 * 60_000;
+export const CONTEST_POST_END_TTL_MS = 2 * 60 * 60_000;
+export const CONTEST_POST_END_HOST_IDLE_MS = 30 * 60_000;
+const CONTEST_HOST_TOUCH_MS = 60_000;
 
 export type ContestPhase = "lobby" | "running" | "ended";
 
@@ -108,6 +110,7 @@ export interface ContestRecord {
   startedAt: string | null;
   endsAt: string | null;
   endedAt: string | null;
+  hostLastSeenAt?: string | null;
   problems: ContestProblem[];
   members: ContestMember[];
   revision: number;
@@ -221,17 +224,28 @@ export function computeContestPhase(record: ContestRecord, nowMs: number = Date.
   return "lobby";
 }
 
-function isContestExpired(record: ContestRecord, nowMs: number): boolean {
+function getPostEndExpireMs(record: ContestRecord): number | null {
+  let endRefMs: number | null = null;
   if (record.endedAt) {
     const endedMs = Date.parse(record.endedAt);
-    if (Number.isFinite(endedMs) && nowMs >= endedMs + CONTEST_POST_END_TTL_MS) {
-      return true;
-    }
-    return false;
+    if (Number.isFinite(endedMs)) endRefMs = endedMs;
+  } else {
+    endRefMs = getEffectiveEndsMs(record);
   }
-  const endsMs = getEffectiveEndsMs(record);
-  if (endsMs !== null) {
-    return nowMs >= endsMs + CONTEST_POST_END_TTL_MS;
+  if (endRefMs === null) return null;
+  const hardMaxMs = endRefMs + CONTEST_POST_END_TTL_MS;
+  const seenParsed = record.hostLastSeenAt ? Date.parse(record.hostLastSeenAt) : NaN;
+  const effectiveHostSeenMs = Number.isFinite(seenParsed)
+    ? Math.max(endRefMs, seenParsed)
+    : endRefMs;
+  const hostIdleExpireMs = effectiveHostSeenMs + CONTEST_POST_END_HOST_IDLE_MS;
+  return Math.min(hardMaxMs, hostIdleExpireMs);
+}
+
+function isContestExpired(record: ContestRecord, nowMs: number): boolean {
+  const postEndExpireMs = getPostEndExpireMs(record);
+  if (postEndExpireMs !== null) {
+    return nowMs >= postEndExpireMs;
   }
   const createdMs = Date.parse(record.createdAt);
   if (Number.isFinite(createdMs) && nowMs >= createdMs + CONTEST_IDLE_TTL_MS) {
@@ -241,22 +255,17 @@ function isContestExpired(record: ContestRecord, nowMs: number): boolean {
 }
 
 function computeKvTtlSeconds(record: ContestRecord, nowMs: number = Date.now()): number {
+  const postEndExpireMs = getPostEndExpireMs(record);
   let expireAtMs: number;
-  if (record.endedAt) {
-    const endedMs = Date.parse(record.endedAt);
-    expireAtMs = Number.isFinite(endedMs) ? endedMs + CONTEST_POST_END_TTL_MS : nowMs + CONTEST_POST_END_TTL_MS;
+  if (postEndExpireMs !== null) {
+    expireAtMs = postEndExpireMs;
   } else {
-    const endsMs = getEffectiveEndsMs(record);
-    if (endsMs !== null) {
-      expireAtMs = endsMs + CONTEST_POST_END_TTL_MS;
-    } else {
-      const createdMs = Date.parse(record.createdAt);
-      expireAtMs = Number.isFinite(createdMs)
-        ? createdMs + CONTEST_IDLE_TTL_MS
-        : nowMs + CONTEST_IDLE_TTL_MS;
-    }
+    const createdMs = Date.parse(record.createdAt);
+    expireAtMs = Number.isFinite(createdMs)
+      ? createdMs + CONTEST_IDLE_TTL_MS
+      : nowMs + CONTEST_IDLE_TTL_MS;
   }
-  return Math.max(300, Math.ceil((expireAtMs - nowMs) / 1000));
+  return Math.max(60, Math.ceil((expireAtMs - nowMs) / 1000));
 }
 
 function reassignProblemLabels(problems: ContestProblem[]): ContestProblem[] {
@@ -370,6 +379,27 @@ export async function getContestByCode(code: string): Promise<ContestRecord | nu
   const normalized = normalizeCodeParam(code);
   if (!normalized) return null;
   return withContestLock(() => loadLiveContest(normalized));
+}
+
+export async function touchContestHostSeen(
+  code: string,
+  actorId: string
+): Promise<ContestRecord | null> {
+  const normalized = normalizeCodeParam(code);
+  if (!normalized) return null;
+  return withContestLock(async () => {
+    const record = await loadLiveContest(normalized);
+    if (!record) return null;
+    if (record.hostUserId !== actorId) return record;
+    const nowMs = Date.now();
+    const lastMs = record.hostLastSeenAt ? Date.parse(record.hostLastSeenAt) : NaN;
+    if (Number.isFinite(lastMs) && nowMs - lastMs < CONTEST_HOST_TOUCH_MS) {
+      return record;
+    }
+    record.hostLastSeenAt = new Date(nowMs).toISOString();
+    await writeContestRaw(record);
+    return record;
+  });
 }
 
 export async function listContestsForUser(userId: string): Promise<ContestSummary[]> {
@@ -639,6 +669,7 @@ export async function createContest(input: {
       startedAt: null,
       endsAt: null,
       endedAt: null,
+      hostLastSeenAt: now,
       problems: labeled,
       members: [
         {
