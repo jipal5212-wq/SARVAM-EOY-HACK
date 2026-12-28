@@ -156,7 +156,7 @@ function normalizeRow(
   };
 }
 
-function storeCached(cacheKey: string, result: CfDatasetLookupResult): void {
+async function storeCached(cacheKey: string, result: CfDatasetLookupResult): Promise<void> {
   missCache.delete(cacheKey);
   memCache.set(cacheKey, result);
   if (memCache.size > MAX_CACHE_ENTRIES) {
@@ -165,7 +165,7 @@ function storeCached(cacheKey: string, result: CfDatasetLookupResult): void {
   }
   persistDiskCache();
   if (isKvConfigured()) {
-    void kvSetJson(`${KV_STMT_PREFIX}${cacheKey}`, result, KV_STMT_TTL_SECONDS).catch(
+    await kvSetJson(`${KV_STMT_PREFIX}${cacheKey}`, result, KV_STMT_TTL_SECONDS).catch(
       () => undefined
     );
   }
@@ -372,7 +372,7 @@ export async function fetchCfStatementFromDataset(
       titlePromise
     );
     if (result) {
-      storeCached(cacheKey, result);
+      await storeCached(cacheKey, result);
       return result;
     }
     if (allFilterDefinitive) {

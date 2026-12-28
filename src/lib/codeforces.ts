@@ -124,7 +124,7 @@ export async function lookupProblemById(
     (p) => p.contestId === contestId && p.index.toUpperCase() === normalized
   );
   if (exact && isKvConfigured()) {
-    void kvSetJson(`${KV_META_PREFIX}${key}`, exact, KV_META_TTL_SECONDS).catch(() => undefined);
+    await kvSetJson(`${KV_META_PREFIX}${key}`, exact, KV_META_TTL_SECONDS).catch(() => undefined);
   }
   return exact ?? null;
 }
