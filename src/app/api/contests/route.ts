@@ -50,7 +50,7 @@ export async function GET(req: NextRequest) {
   }
   const contests = await listContestsForUser(actorId);
   return withHeaders(
-    NextResponse.json({ contests, sharedStore: isKvConfigured() }),
+    NextResponse.json({ contests, sharedStore: isKvConfigured() || !process.env.VERCEL }),
     guestId,
     isNew,
     req
@@ -163,7 +163,7 @@ export async function POST(req: NextRequest) {
 
   return withHeaders(
     NextResponse.json(
-      { contest: toContestView(record, actorId), sharedStore: isKvConfigured() },
+      { contest: toContestView(record, actorId), sharedStore: isKvConfigured() || !process.env.VERCEL },
       { status: 201 }
     ),
     guestId,
