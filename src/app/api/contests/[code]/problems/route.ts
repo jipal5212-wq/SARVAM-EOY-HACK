@@ -13,6 +13,8 @@ import { attachGuestCookie, getClientIp, resolveSpaceActor } from "@/lib/guest";
 import { checkDualRateLimit } from "@/lib/rate-limit";
 import { parseProblemInput } from "@/lib/spaces";
 
+export const maxDuration = 60;
+
 const addSchema = z.object({
   input: z.string().trim().min(1).max(200),
 });

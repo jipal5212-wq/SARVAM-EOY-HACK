@@ -538,25 +538,37 @@ export async function resolveContestProblemInput(raw: string): Promise<ContestPr
     );
   }
 
-  let cfProblem: CfProblem | null;
-  try {
-    cfProblem = await lookupProblemById(parsed.contestId, parsed.index);
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : "unknown error";
-    throw new Error(`Could not verify ${parsed.key} on Codeforces: ${detail}`);
+  const cfPromise = lookupProblemById(parsed.contestId, parsed.index);
+  const titlePromise = cfPromise.then((p) => p?.name ?? null).catch(() => null);
+  const [cfRes, dsRes] = await Promise.allSettled([
+    cfPromise,
+    fetchCfStatementFromDataset(parsed.contestId, parsed.index, titlePromise),
+  ]);
+
+  let cfProblem: CfProblem | null = cfRes.status === "fulfilled" ? cfRes.value : null;
+  const dataset = dsRes.status === "fulfilled" ? dsRes.value : null;
+
+  if (!cfProblem && dataset) {
+    cfProblem = {
+      contestId: parsed.contestId,
+      index: parsed.index,
+      name: dataset.statement.title || parsed.key,
+      rating: 800,
+      tags: [],
+      key: parsed.key,
+      url: buildProblemUrl(parsed.contestId, parsed.index),
+    };
   }
 
   if (!cfProblem) {
+    if (cfRes.status === "rejected" && dsRes.status === "rejected") {
+      const detail = cfRes.reason instanceof Error ? cfRes.reason.message : "unknown error";
+      throw new Error(`Could not verify ${parsed.key} on Codeforces: ${detail}`);
+    }
     throw new Error(`Problem ${parsed.key} was not found on Codeforces.`);
   }
 
-  let structuredStatement: StructuredCfStatement | null = null;
-  try {
-    const dataset = await fetchCfStatementFromDataset(cfProblem.contestId, cfProblem.index);
-    structuredStatement = dataset?.statement ?? null;
-  } catch {
-    structuredStatement = null;
-  }
+  const structuredStatement: StructuredCfStatement | null = dataset?.statement ?? null;
 
   const examples = structuredStatement?.examples ?? [];
   const testCases: SpaceTestCase[] =

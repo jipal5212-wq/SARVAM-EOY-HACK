@@ -64,9 +64,11 @@ export async function POST(
     );
   }
 
+  const cfPromise = lookupProblemById(id.contestId, id.index);
+  const titlePromise = cfPromise.then((p) => p?.name ?? null).catch(() => null);
   const [cfRes, dsRes] = await Promise.allSettled([
-    lookupProblemById(id.contestId, id.index),
-    fetchCfStatementFromDataset(id.contestId, id.index),
+    cfPromise,
+    fetchCfStatementFromDataset(id.contestId, id.index, titlePromise),
   ]);
 
   let problem = cfRes.status === "fulfilled" ? cfRes.value : null;

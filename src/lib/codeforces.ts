@@ -1,8 +1,11 @@
+import { isKvConfigured, kvGetJson, kvSetJson } from "./kv-store";
 import type { CfProblem } from "./types";
 
 const CF_API_BASE = "https://codeforces.com/api";
 const CF_TIMEOUT_MS = 10000;
 const PROBLEMSET_CACHE_TTL_MS = 60 * 60 * 1000;
+const KV_META_PREFIX = "fcp:cfmeta:";
+const KV_META_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 interface CfResponse<T> {
   status: "OK" | "FAILED";
@@ -99,9 +102,29 @@ export async function lookupProblemById(
   index: string
 ): Promise<CfProblem | null> {
   const normalized = index.trim().toUpperCase();
+  const key = buildProblemKey(contestId, normalized);
+
+  if (cachedProblems && Date.now() - cachedProblems.fetchedAt < PROBLEMSET_CACHE_TTL_MS) {
+    return (
+      cachedProblems.items.find(
+        (p) => p.contestId === contestId && p.index.toUpperCase() === normalized
+      ) ?? null
+    );
+  }
+
+  if (isKvConfigured()) {
+    const kvHit = await kvGetJson<CfProblem>(`${KV_META_PREFIX}${key}`).catch(() => null);
+    if (kvHit && kvHit.contestId === contestId) {
+      return kvHit;
+    }
+  }
+
   const problemset = await getProblemset();
   const exact = problemset.find(
     (p) => p.contestId === contestId && p.index.toUpperCase() === normalized
   );
+  if (exact && isKvConfigured()) {
+    void kvSetJson(`${KV_META_PREFIX}${key}`, exact, KV_META_TTL_SECONDS).catch(() => undefined);
+  }
   return exact ?? null;
 }

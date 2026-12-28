@@ -16,6 +16,8 @@ import { isKvConfigured } from "@/lib/kv-store";
 import { checkDualRateLimit } from "@/lib/rate-limit";
 import { parseProblemInput } from "@/lib/spaces";
 
+export const maxDuration = 60;
+
 const createSchema = z.object({
   name: z.string().trim().min(1).max(60),
   hostName: z.string().trim().min(1).max(32),
